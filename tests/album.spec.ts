@@ -8,7 +8,7 @@ const cards = (page: Page) => page.locator('article.photo-card');
 
 async function open(page: Page) {
   await page.goto('./');
-  await expect(page.getByRole('heading', { name: '보관함', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '여행 사진 보관함', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '기기 보관함', exact: true }).click();
   await expect(page.getByRole('heading', { name: '기기 보관함', exact: true })).toBeVisible();
 }
@@ -260,13 +260,13 @@ test('local upload rejects MIME disguises and accepts camera files with unspecif
   await expect(cards(page)).toHaveCount(2);
 });
 
-test('entry, empty library and rejected files use actions instead of visible guidance', async ({ page }) => {
+test('entry separates local storage and rejected files explain recovery', async ({ page }) => {
   const authRequests: string[] = [];
   page.on('request', request => {
     if (new URL(request.url()).pathname.startsWith('/auth/')) authRequests.push(request.url());
   });
   await page.goto('./');
-  await expect(page.getByRole('heading', { name: '보관함', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '여행 사진 보관함', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '패스키로 로그인', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '기기 계정으로 계속', exact: true })).toBeVisible();
   await expect(page.locator('p:visible, [title]')).toHaveCount(0);
@@ -278,7 +278,8 @@ test('entry, empty library and rejected files use actions instead of visible gui
   await expect(failure).toBeVisible();
   await expect(page.getByRole('button', { name: '대기열 비우기', exact: true })).toBeEnabled();
   await expect(page.locator('p:visible, [title]')).toHaveCount(0);
-  expect(await failure.innerText()).not.toMatch(/지원하는|선택해|실패했|다시 시도해/);
+  await expect(failure.getByRole('alert')).toHaveText('지원하지 않는 파일을 제외하고 다시 올려 주세요.');
+  await expect(failure).not.toContainText('bad.html');
   await expect(page.getByRole('region', { name: '업로드 파일' }).getByRole('button', { name: '다시 올리기', exact: true })).toBeDisabled();
   await expect(failure.getByRole('button', { name: '재시도', exact: true })).toHaveCount(0);
   await page.getByRole('button', { name: '대기열 비우기', exact: true }).click();

@@ -2,7 +2,14 @@ import { server, ServerError } from './index.ts';
 import { fileMediaType, isVideo } from '../domain.ts';
 import type { PhotoProcessing, ProcessingKind } from '../domain.ts';
 
-export interface Album { id: string; title: string; createdAt: number; ownerId?: string }
+export interface Album {
+  id: string;
+  title: string;
+  createdAt: number;
+  ownerId?: string;
+  expiresAt?: number | null;
+  extendedAt?: number | null;
+}
 export interface SharedMember { id: string; name: string; color: string; nickname?: string | null }
 export interface RemotePhoto {
   id: string;
@@ -47,7 +54,7 @@ async function checked(response: Response): Promise<Response> {
     401: '로그인 확인이 필요해요. 다시 연결해 주세요.',
     403: '이 작업을 할 권한이 없어요.',
     404: '보관함이나 사진을 찾을 수 없어요. 서버 기능이 준비되었는지도 확인해 주세요.',
-    410: '초대가 만료됐어요. 새 초대를 받아 주세요.',
+    410: data.error === 'album expired' ? '보관 기간이 끝났어요.' : '초대가 만료됐어요. 새 초대를 받아 주세요.',
     413: '공유 사진은 파일당 최대 16MB까지 올릴 수 있어요.',
     429: '요청이 잠시 몰렸어요. 잠시 후 다시 시도해 주세요.',
     503: '공유 서버가 아직 준비되지 않았어요. 잠시 후 다시 연결해 주세요.',
@@ -71,6 +78,10 @@ export function listAlbums(): Promise<{ userId: string; albums: Album[] }> {
 
 export async function createAlbum(title: string, nickname?: string): Promise<Album> {
   return (await json<{ album: Album }>('album-create', { title, ...(nickname !== undefined ? { nickname } : {}) })).album;
+}
+
+export async function extendAlbum(albumId: string): Promise<Album> {
+  return (await json<{ album: Album }>('album-extend', { albumId })).album;
 }
 
 export function getAlbum(albumId: string, trashed = false): Promise<SharedAlbum> {

@@ -1,8 +1,11 @@
+import tripIllustration from './assets/trip.svg';
+import { visibleError } from './feedback';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { createUploadRecovery, addRecoveryCompletion, loadUploadRecovery, saveUploadRecovery, clearUploadRecovery, createRecoveryMatcher } from './uploadRecovery';
+import { createUploadRecovery, addRecoveryCompletion, loadUploadRecovery, saveUploadRecovery, clearUploadRecovery, createRecoveryMatcher, retainActiveCompletions } from './uploadRecovery';
 import type { UploadRecovery } from './uploadRecovery';
 import { ThumbnailCache } from './thumbnailCache';
+import { PhotoSharePanel } from './PhotoSharePanel';
 import { PhotoGrid } from './PhotoGrid';
 import { AlbumNotifications } from './AlbumNotifications';
 import { PUSH_ENABLED } from './server/push';
@@ -158,6 +161,19 @@ function PhotoCard({ photo, member, members, selected, onSelect, onView, onProce
   </article>;
 }
 
+const DAY_MS = 86_400_000;
+
+function ExpiryDate({ expiresAt, now }: { expiresAt: number; now: number }) {
+  const date = new Date(expiresAt);
+  const days = Math.max(0, Math.ceil((expiresAt - now) / DAY_MS));
+  return <span className="album-expiry">
+    <b>D-{days}</b>
+    <time dateTime={date.toISOString()}>{date.toLocaleString('ko-KR', {
+      month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false,
+    })} 만료</time>
+  </span>;
+}
+
 function Modal({ children, label, onClose, className = '' }: { children: ReactNode; label: string; onClose: () => void; className?: string }) {
   const ref = useRef<HTMLDialogElement>(null);
   const closeRef = useRef(onClose);
@@ -255,6 +271,8 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
   const [uploadPhase, setUploadPhase] = useState<'preparing' | 'uploading' | 'finishing' | null>(null);
   const [queuedFiles, setQueuedFiles] = useState<File[]>([]);
   const [uploadSummary, setUploadSummary] = useState<{ done: number; total: number; bytes: number; totalBytes: number } | null>(null);
+  const queueRegion = useRef<HTMLElement>(null);
+  const [recoveryChecked, setRecoveryChecked] = useState<number | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [queuePage, setQueuePage] = useState(0);
   const [stopRequested, setStopRequested] = useState(false);
@@ -267,9 +285,9 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
   const [nickname, setNickname] = useState('');
   const [memberRemoval, setMemberRemoval] = useState<{ id: string; name: string } | null>(null);
   const [ownerNickname, setOwnerNickname] = useState('');
-  const [passkeyRegistered, setPasskeyRegistered] = useState(false);
+  const [registeredFor, setRegisteredFor] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const retryAction = useRef<(() => Promise<Photo[]>) | null>(null);
+  const retryAction = useRef<(() => Promise<Photo[] | void>) | null>(null);
   const [managerOpen, setManagerOpen] = useState(() => new URLSearchParams(location.hash.slice(1)).has('invite'));
   const [managerView, setManagerView] = useState<ManagerView>('create');
   const [albumTitle, setAlbumTitle] = useState(defaultAlbumName);
@@ -284,6 +302,7 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
   const sourceEpoch = useRef(0);
   const mutationEpoch = useRef(0);
   const [approvalCode, setApprovalCode] = useState<string | null>(null);
+  const passkeyRegistered = registeredFor !== null && registeredFor === server.userId;
   const member = remote?.userId ?? localMember;
   const members = remote?.members ?? MEMBERS;
   const [filters, setFilters] = useState<PhotoFilter[]>(preferences.filters);
@@ -347,12 +366,24 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
   const duplicateCount = filterPhotos(stacks.map(stack => stack.representative), 'duplicates', member, similarIds).length;
   const queuePages = Math.max(1, Math.ceil(queuedFiles.length / 32));
   const visibleQueuePage = Math.min(queuePage, queuePages - 1);
+  const uploadStatus = uploadPhase === 'preparing' ? '사진 준비 중'
+    : uploadPhase === 'finishing' ? '사진 목록 갱신 중'
+    : uploadPhase ? '사진 업로드 중'
+    : queuedFiles.length ? (error || rejectedFiles.size ? '업로드 중단' : '업로드 일시정지')
+    : '업로드 완료';
+  const remainingUploads = uploadSummary ? uploadSummary.total - uploadSummary.done : 0;
   const queuedValid = useMemo(() => !busy && queuedFiles.length > 0 && queuedFiles.every(file => {
     try { if (rejectedFiles.has(file)) return false; if (remote) sharedApi.validateSharedFiles([file]); else validateLocalFile(file); return true; }
     catch { return false; }
   }), [busy, queuedFiles, rejectedFiles, remote]);
-  const downloadSize = (normalizedDownloadIds ?? []).reduce((sum, id) => sum + (photos.find(photo => photo.id === id)?.size ?? 0), 0);
-  const downloadParts = useMemo(() => splitArchiveItems((normalizedDownloadIds ?? []).map(id => photos.find(photo => photo.id === id)).filter((photo): photo is Photo => !!photo)), [normalizedDownloadIds, photos]);
+  const downloadPhotos = useMemo(() => {
+    if (!normalizedDownloadIds?.length) return [];
+    const byId = new Map(photos.map(photo => [photo.id, photo]));
+    return normalizedDownloadIds.map(id => byId.get(id)).filter((photo): photo is Photo => !!photo);
+  }, [normalizedDownloadIds, photos]);
+  const downloadSize = downloadPhotos.reduce((sum, photo) => sum + photo.size, 0);
+  const downloadParts = useMemo(() => splitArchiveItems(downloadPhotos), [downloadPhotos]);
+  const downloadEpoch = sourceEpoch.current;
   const candidateGroups = useMemo(() => (candidates?.groups ?? []).map(group => {
     const ids = new Set(group.photoIds);
     const matches = filteredPhotos.filter(photo => photo.albumId === remote?.album?.id && ids.has(photo.id));
@@ -476,7 +507,7 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
     return () => { active = false; if (timer !== undefined) clearTimeout(timer); };
   }, [activeAlbumId, hasProcessing, approvalDenied]);
 
-  async function mutate(action: () => Promise<Photo[]>, success?: string, changesSource = false, retryable = false) {
+  async function mutate(action: () => Promise<Photo[] | void>, success?: string, changesSource = false, retryable = false) {
     if (operation.current) return;
     clearComparison();
     mutationEpoch.current += 1;
@@ -485,9 +516,15 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
     const epoch = sourceEpoch.current;
     try {
       const next = await action();
-      if (epoch === sourceEpoch.current) { setPhotos(next); retryAction.current = null; if (success) setNotice(success); }
+      if (epoch === sourceEpoch.current) {
+        if (next) setPhotos(next);
+        retryAction.current = null;
+        if (success) setNotice(success);
+      }
     } catch (reason) {
       if (reason instanceof ApprovalRequired) approvalDenied(reason);
+      else if (epoch === sourceEpoch.current && reason instanceof ServerError && reason.status === 410 &&
+        activeAlbumId && activeDeadline != null && reason.message.includes('album expired')) expireAlbum(activeAlbumId);
       else if (epoch === sourceEpoch.current) setError(reason instanceof Error ? reason.message : '저장하지 못했어요. 저장 공간과 브라우저 설정을 확인해 주세요.');
     }
     finally { operation.current = false; setBusy(false); }
@@ -532,22 +569,24 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
       const recoveryScope = remote?.album ? { userId: remote.userId, albumId: remote.album.id } : null;
       let manifest = recoveryScope && (resume || recoveringSelection.current) ? loadUploadRecovery(recoveryScope) : null;
       if (recoveringSelection.current && recoveryScope && manifest) {
+        setRecoveryChecked(0);
         const latest = await sharedApi.getAlbum(recoveryScope.albumId);
         if (uploadEpoch !== sourceEpoch.current) return [];
         const active = latest.photos.filter(photo => !isTrashed(photo) && photo.contributors.includes(recoveryScope.userId));
-        manifest = { ...manifest, completed: manifest.completed.filter(entry => active.some(photo => photo.hash === entry.hash && photo.size === entry.size && photo.type === entry.type)).map(entry => ({ ...entry, count: isVideo(entry) ? Math.min(entry.count, active.filter(photo => photo.hash === entry.hash && photo.size === entry.size && photo.type === entry.type).length) : entry.count })) };
+        manifest = retainActiveCompletions(manifest, active);
         const matcher = createRecoveryMatcher(manifest);
         const remaining: File[] = [];
-        for (const file of files) {
+        for (const [index, file] of files.entries()) {
           if (uploadEpoch !== sourceEpoch.current) return [];
           const completed = await matcher.consume(file);
           if (uploadEpoch !== sourceEpoch.current) return [];
           if (completed) { baseDone += 1; baseBytes += file.size; }
           else remaining.push(file);
-          setProgress({ done: baseDone, total });
-          await afterPaint();
+          setRecoveryChecked(index + 1);
+          if ((index + 1) % 16 === 0) await afterPaint();
         }
         if (uploadEpoch !== sourceEpoch.current) return [];
+        setRecoveryChecked(null);
         files = remaining;
         startingPhotos = latest.photos.map(photo => ({ ...photo, albumId: recoveryScope.albumId }));
         setPhotos(startingPhotos);
@@ -578,16 +617,17 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
         if (!remote.album) throw new Error('먼저 공유보관함을 만들거나 선택해 주세요.');
         const completedIndices = new Set<number>();
         let committedPhotos = startingPhotos;
+        let bytes = baseBytes;
         try {
           const result = await sharedApi.uploadSharedPhotos(remote.album.id, files, (done, event) => {
             if (uploadEpoch !== sourceEpoch.current) return;
-            event.completedIndices.forEach(index => completedIndices.add(index));
+            completedIndices.add(event.index);
+            bytes += files[event.index]!.size;
             if (manifest && recoveryScope) {
               try { manifest = addRecoveryCompletion(manifest, event.photo); saveUploadRecovery(recoveryScope, manifest); }
               catch { /* optional recovery cannot fail an acknowledged upload */ }
             }
             setProgress({ done: baseDone + done, total });
-            const bytes = baseBytes + [...completedIndices].reduce((sum, index) => sum + files[index]!.size, 0);
             setUploadSummary({ done: baseDone + done, total, bytes, totalBytes });
             setQueuedFiles(files.filter((_, index) => !completedIndices.has(index)));
             committedPhotos = mergeUploadedPhoto(committedPhotos, { ...event.photo, albumId: remote.album!.id });
@@ -627,12 +667,26 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
       setNotice(`${added}장 추가 · 중복 ${duplicates}장`);
       return currentPhotos;
     }); } finally {
-      setUploadPhase(null); setProgress(null);
+      setRecoveryChecked(null); setUploadPhase(null); setProgress(null);
+      // A recovery lookup or hash can fail before a resumable queue exists.
+      if (recoveringSelection.current && uploadEpoch === sourceEpoch.current) setUploadSummary(null);
+      recoveringSelection.current = false;
     }
+  }
+  function showRejectedUploads() {
+    const first = queuedFiles.findIndex(file => rejectedFiles.has(file));
+    if (first < 0) return;
+    flushSync(() => { setQueueOpen(true); setQueuePage(Math.floor(first / 32)); });
+    const queue = queueRegion.current;
+    queue?.querySelector<HTMLElement>('[data-rejected]')?.scrollIntoView({ block: 'nearest' });
+    queue?.querySelector<HTMLButtonElement>('.queue-toolbar > button')?.focus({ preventScroll: true });
+    queue?.scrollIntoView({ block: 'start' });
   }
   function removeQueuedFile(index: number) {
     const file = queuedFiles[index];
     if (!file || busy) return;
+    if (queuedFiles.length === 1) { clearUploadQueue(); return; }
+    if (rejectedFiles.size === 1 && rejectedFiles.has(file)) { setError(''); setUploadFailure(null); }
     setQueuedFiles(current => current.filter((_, i) => i !== index));
     setRejectedFiles(current => { const next = new Set(current); next.delete(file); return next; });
     setUploadSummary(current => current && current.total > 1 ? { ...current, total: current.total - 1, totalBytes: current.totalBytes - file.size } : null);
@@ -640,6 +694,7 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
   function removeRejectedFiles() {
     if (busy) return;
     const remaining = queuedFiles.filter(file => !rejectedFiles.has(file));
+    if (!remaining.length) { clearUploadQueue(); return; }
     const removed = queuedFiles.filter(file => rejectedFiles.has(file));
     setQueuedFiles(remaining); setRejectedFiles(new Set()); setError(''); setUploadFailure(null);
     setUploadSummary(current => current && current.total > removed.length ? { ...current, total: current.total - removed.length, totalBytes: current.totalBytes - removed.reduce((sum, file) => sum + file.size, 0) } : null);
@@ -654,7 +709,7 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
     pickerSource.current = { epoch: sourceEpoch.current, albumId: remote?.album?.id, local: localMode };
     flushSync(() => { setPickerPending(true); setPickerGeneration(value => value + 1); });
     try { fileInput.current.click(); }
-    catch { setPickerPending(false); }
+    catch { setPickerPending(false); recoveringSelection.current = false; }
   }
   function onFiles(event: ChangeEvent<HTMLInputElement>) {
     const input = event.currentTarget;
@@ -795,6 +850,62 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
     setSelectionMode(false); setSelected(new Set()); setViewerId(null); setDownloadIds(null); setInviteLink(''); setNotice(''); setCopied(false);
     if (!keepUploads) { setQueuedFiles([]); setRejectedFiles(new Set()); setProgress(null); setUploadSummary(null); setQueueOpen(false); setQueuePage(0); uploadStop.current = true; }
   }, [clearComparison]);
+  const [retentionNow, setRetentionNow] = useState(Date.now);
+  const activeDeadline = remote?.album?.expiresAt;
+  const albumList = remote?.albums;
+  const availableAlbums = (albumList ?? []).filter(album =>
+    album.id === activeAlbumId || album.expiresAt == null || album.expiresAt > retentionNow);
+  const expireAlbum = useCallback((id: string) => {
+    if (albumIdentity.current !== id) return;
+    sourceEpoch.current += 1; retryAction.current = null;
+    clearTransient(); originalReads.clear(); setPhotos([]); setManagerOpen(false);
+    setUploadPhase(null); setError('보관 기간 종료');
+    setRemote(previous => previous?.album?.id === id
+      ? { ...previous, album: null, members: [], albums: previous.albums.filter(item => item.id !== id) }
+      : previous);
+    // Another device may have extended the album. Never retain the old originals while checking.
+    const epoch = sourceEpoch.current;
+    void sharedApi.listAlbums().then(result => {
+      if (epoch !== sourceEpoch.current || isAccountSignedOut()) return;
+      const renewed = result.albums.find(item => item.id === id && item.expiresAt != null && item.expiresAt > Date.now());
+      if (!renewed) return;
+      setRemote(previous => previous?.userId === result.userId && !previous.albums.some(item => item.id === id)
+        ? { ...previous, albums: [renewed, ...previous.albums] } : previous);
+      setError(current => current === '보관 기간 종료' ? '' : current);
+    }).catch(reason => {
+      if (epoch === sourceEpoch.current && reason instanceof ApprovalRequired) approvalDenied(reason);
+    });
+  }, [clearTransient, approvalDenied]);
+  useEffect(() => {
+    if (activeDeadline == null && !albumList?.some(item => item.expiresAt != null)) return;
+    let timer: number;
+    function tick() {
+      window.clearTimeout(timer);
+      const now = Date.now();
+      setRetentionNow(now);
+      if (activeAlbumId && activeDeadline != null && activeDeadline <= now) {
+        expireAlbum(activeAlbumId);
+        return;
+      }
+      // Wake at the next countdown boundary, including the exact expiry instant.
+      let delay = Infinity;
+      for (const album of albumList ?? []) {
+        const deadline = album.id === activeAlbumId ? activeDeadline : album.expiresAt;
+        if (deadline != null && deadline > now) delay = Math.min(delay, (deadline - now) % DAY_MS || DAY_MS);
+      }
+      if (activeDeadline != null && activeDeadline > now) delay = Math.min(delay, (activeDeadline - now) % DAY_MS || DAY_MS);
+      if (Number.isFinite(delay)) timer = window.setTimeout(tick, delay);
+    }
+    tick();
+    document.addEventListener('visibilitychange', tick);
+    window.addEventListener('pageshow', tick);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', tick);
+      window.removeEventListener('pageshow', tick);
+    };
+  }, [activeAlbumId, activeDeadline, albumList, expireAlbum]);
+
   const clearAccountScreen = useCallback(() => {
     sourceEpoch.current += 1; retryAction.current = null; uploadStop.current = true;
     clearTransient(); originalReads.clear(); setRemote(null); setPhotos([]); setApprovalCode(null);
@@ -842,7 +953,7 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
       setRemote({ ...result, album: null, members: [] });
       clearTransient();
       autoJoinAttempted.current = false; setInviteFailure(null);
-      setLocalMode(false); setManagerOpen(!!inviteToken);
+      setLocalMode(false); setManagerOpen(incomingInvite);
       try { localStorage.setItem(RESUME_KEY, '1'); } catch { /* optional resume */ }
       return [];
     }, '연결했어요. 보관함을 만들거나 초대 코드로 참여해 주세요.', true);
@@ -899,8 +1010,32 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
   }
   function returnToAlbums() {
     sourceEpoch.current += 1; retryAction.current = null; setError('');
-    setRemote(previous => previous ? { ...previous, album: null, members: [] } : null);
+    setRemote(previous => previous ? {
+      ...previous, album: null, members: [],
+      albums: previous.albums.map(item => previous.album?.id === item.id ? previous.album : item),
+    } : null);
     setPhotos([]); clearTransient(); setManagerOpen(false);
+  }
+  async function extendRetention() {
+    const album = remote?.album;
+    if (!album || album.ownerId !== remote.userId || album.expiresAt == null ||
+        album.extendedAt != null || album.expiresAt <= Date.now()) return;
+    const epoch = sourceEpoch.current;
+    await mutate(async () => {
+      let updated: Album;
+      try { updated = await sharedApi.extendAlbum(album.id); }
+      catch (reason) {
+        if (epoch !== sourceEpoch.current) return;
+        if (reason instanceof ServerError && reason.status === 410) { expireAlbum(album.id); return; }
+        if (!(reason instanceof ServerError && reason.status === 409)) throw reason;
+        // Another device may already have used the one extension.
+        updated = (await sharedApi.getAlbum(album.id, inTrash)).album;
+      }
+      if (epoch !== sourceEpoch.current || updated.id !== album.id) return;
+      setRemote(previous => previous?.album?.id === album.id ? {
+        ...previous, album: updated, albums: previous.albums.map(item => item.id === album.id ? updated : item),
+      } : previous);
+    });
   }
   async function createSharedAlbum() {
     const ownName = ownerNickname.trim();
@@ -939,8 +1074,11 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
       if (epoch !== sourceEpoch.current) return;
       if (reason instanceof ApprovalRequired) approvalDenied(reason);
       else {
-        setInviteFailure(reason instanceof ServerError && [404, 410].includes(reason.status) ? 'invalid' : reason instanceof ServerError && reason.status === 409 ? 'full' : 'retry');
-        setError(reason instanceof Error ? reason.message : '참여 실패'); setManagerOpen(true);
+        const failure = reason instanceof ServerError && [404, 410].includes(reason.status) ? 'invalid' : reason instanceof ServerError && reason.status === 409 ? 'full' : 'retry';
+        setInviteFailure(failure);
+        if (failure === 'invalid') setInviteToken('');
+        setError(failure === 'invalid' ? '초대 없음' : failure === 'full' ? 'member limit reached' : '초대 참여 실패');
+        setManagerOpen(true);
       }
     } finally { operation.current = false; setBusy(false); }
   }, [inviteToken, loading, clearComparison, clearTransient, approvalDenied]);
@@ -1084,9 +1222,22 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
       } finally { setProgress(null); }
     });
   }
+  function loginActions() {
+    return <div className="login-options">
+      {googleButton()}
+      <button className="button secondary" disabled={busy || loading || !passkeySupported()} onClick={() => void connectShared(true)}>
+        <Icon name="lock" />패스키로 로그인
+      </button>
+      {!passkeySupported() && <small>이 브라우저에서는 패스키를 사용할 수 없어요.</small>}
+      {approvalCode === null && <button className={GOOGLE_LOGIN_ENABLED ? 'button secondary' : 'button primary'} disabled={busy || loading} onClick={() => void connectShared()}>
+        <Icon name="user" />기기 계정으로 계속
+      </button>}
+      {approvalCode === null && <small>새 계정은 관리자 승인 후 참여할 수 있어요.</small>}
+    </div>;
+  }
   function errorControl() {
     if (!error) return null;
-    return <div className="failure-controls" role="group" aria-label="작업 실패"><Icon name="alert" />
+    return <div className="failure-controls" role="group" aria-label="작업 실패"><Icon name="alert" /><span role="alert">{visibleError(error)}</span>
       {retryAction.current && <button className="icon-button" aria-label="재시도" disabled={busy} onClick={() => { const action = retryAction.current; if (action) void mutate(action, undefined, false, true); }}><Icon name="retry" /></button>}
 
       <button className="icon-button" aria-label="오류 닫기" onClick={() => setError('')}><Icon name="close" /></button></div>;
@@ -1098,26 +1249,45 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
       {remote && <button className="account-button" aria-label="계정" disabled={busy} onClick={() => openManager('account')}><Icon name="user" /><span>계정</span></button>}
       {(remote || localMode) && <span className="avatar" style={{ background: activeMember.color }}>{activeMember.name.slice(0, 1)}</span>}
     </div></header>
-    <div className="visually-hidden" role="alert">{error}</div><div className="visually-hidden" role="status" aria-live="polite">{notice}</div>
+    <div className="visually-hidden" role="status" aria-live="polite">{notice}</div>
     <main aria-busy={busy || loading}>
-      <section className="album-heading" aria-labelledby="album-title"><div><h1 id="album-title">{remote?.album?.title ?? (localMode ? '기기 보관함' : '보관함')}</h1>
+      {(remote || localMode) && <section className="album-heading" aria-labelledby="album-title"><div><h1 id="album-title">{remote?.album?.title ?? (localMode ? '기기 보관함' : '보관함')}</h1>
         {(remote?.album || localMode) && <div className="album-stats"><div className="avatar-stack" aria-label="참여자">{members.map(m => <span key={m.id} className="avatar" aria-label={m.name} style={{ background: m.color }}>{m.name.slice(0, 1)}</span>)}</div><span>{photos.length}</span><span>·</span><span>{formatBytes(totalSize)}</span></div>}
-      </div>{(localMode || remote?.album) && <button className="button primary" onClick={openFilePicker} disabled={busy || loading || inTrash || queuedFiles.length > 0}><Icon name="plus" />올리기</button>}</section>
+      </div>{(localMode || remote?.album) && <button className="button primary" onClick={openFilePicker} disabled={busy || loading || inTrash || queuedFiles.length > 0}><Icon name="plus" />올리기</button>}</section>}
+      {remote?.album && activeDeadline != null && <section className="retention-bar" aria-label="보관 기간">
+        <ExpiryDate expiresAt={activeDeadline} now={retentionNow} />
+        {remote.album.extendedAt != null
+          ? <span className="retention-used" role="status">연장 완료</span>
+          : remote.album.ownerId === remote.userId && <button className="button secondary" disabled={busy || loading}
+            onClick={() => void extendRetention()}>7일 무료 연장</button>}
+      </section>}
       {!remote && !localMode ? <section className="entry-surface" aria-label="로그인">
-        {loading ? <span className="loading-dot" aria-label="불러오는 중" /> : <Icon name={approvalCode !== null ? 'lock' : 'layers'} size={64} />}
-        <div className="entry-actions">{googleButton()}<button className="button secondary" disabled={busy || loading || !passkeySupported()} onClick={() => void connectShared(true)}>패스키로 로그인</button><button className="button secondary" disabled={busy || loading} onClick={() => void connectShared()}>기기 계정으로 계속</button></div>
-        <button className="text-button" disabled={busy} onClick={() => void returnLocal()}>기기 보관함</button>{errorControl()}
+        <img className="entry-art" src={tripIllustration} width="480" height="390" alt="" />
+        <div className="entry-actions">
+          <h1>여행 사진 보관함</h1>
+          <span className="entry-summary">친구들과 사진을 모으고 필요한 원본만 받아요.</span>
+          {!managerOpen && errorControl()}
+          {loading && <span className="loading-dot" role="status" aria-label="불러오는 중" />}
+          {approvalCode !== null
+            ? <button className="button primary" disabled={busy} onClick={() => setManagerOpen(true)}>승인 상태 확인</button>
+            : loginActions()}
+          <button className="text-button local-entry" aria-label="기기 보관함" disabled={busy} onClick={() => void returnLocal()}>
+            <Icon name="image" />기기 보관함 <span>이 브라우저에서만</span><Icon name="right" />
+          </button>
+        </div>
       </section> : remote && !remote.album ? <section aria-label="여행 보관함 목록">
         <div className="list-actions"><button className="button primary" disabled={busy} onClick={() => openManager('create')}><Icon name="plus" />새 보관함</button><button className="button secondary" disabled={busy} onClick={() => openManager('join')}><Icon name="arrow" />초대 참여</button><button className="icon-button" aria-label="보관함 목록 새로고침" disabled={busy} onClick={() => void connectShared()}><Icon name="retry" /></button></div>
-        {errorControl()}<div className="album-grid">{remote.albums.map(album => <button className="album-card" key={album.id} disabled={busy} onClick={() => void selectAlbum(album.id)}><Icon name="layers" size={36} /><strong>{album.title}</strong><time>{new Date(album.createdAt).toLocaleDateString('ko-KR')}</time></button>)}</div>
+        {!managerOpen && errorControl()}<div className="album-grid">{availableAlbums.map(album => <button className="album-card" key={album.id} disabled={busy} onClick={() => void selectAlbum(album.id)}><Icon name="layers" size={36} /><strong>{album.title}</strong>{album.expiresAt == null ? <time>{new Date(album.createdAt).toLocaleDateString('ko-KR')}</time> : <ExpiryDate expiresAt={album.expiresAt} now={retentionNow} />}</button>)}</div>
       </section> : <>
         <div className="shared-toolbar">{remote ? <>
-          <nav className="album-navigation" aria-label="보관함 이동"><button className="button secondary library-list-button" disabled={busy} onClick={returnToAlbums}><Icon name="layers" />보관함 목록</button><select aria-label="공유보관함 선택" value={remote.album?.id ?? ''} disabled={busy} onChange={event => void selectAlbum(event.target.value)}>{remote.albums.map(album => <option key={album.id} value={album.id}>{album.title}</option>)}</select></nav>
+          <nav className="album-navigation" aria-label="보관함 이동"><button className="button secondary library-list-button" disabled={busy} onClick={returnToAlbums}><Icon name="layers" />보관함 목록</button><select aria-label="공유보관함 선택" value={remote.album?.id ?? ''} disabled={busy} onChange={event => void selectAlbum(event.target.value)}>{availableAlbums.map(album => <option key={album.id} value={album.id}>{album.title}</option>)}</select></nav>
           <div className="album-actions" role="group" aria-label="보관함 작업">{(!remote.album?.ownerId || remote.album.ownerId === remote.userId) && <button className="button secondary invite-button" disabled={busy} onClick={() => void invite()}><Icon name="invite" />친구 초대</button>}<button className="button secondary" disabled={busy} onClick={() => openManager('settings')}><Icon name="settings" />보관함 설정</button></div>
         </> : <><select aria-label="미리보기 사용자" value={localMember} disabled={busy} onChange={event => { sourceEpoch.current += 1; retryAction.current = null; setError(''); clearTransient(); setLocalMember(event.target.value); }}>{MEMBERS.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select><button className="text-button" disabled={busy || inTrash || photos.length > 0} onClick={() => void mutate(seedDemo)}>샘플</button></>}</div>
-        {!managerOpen && !downloadIds && errorControl()}
-        {recoveryAvailable && !queuedFiles.length && !uploadPhase && <section className="upload-recovery" aria-label="중단된 업로드"><Icon name="retry" /><output>{recoveryAvailable.completed.reduce((sum, entry) => sum + entry.count, 0)}/{recoveryAvailable.plannedCount}</output><button className="button secondary" disabled={busy || loading} onClick={() => { recoveringSelection.current = true; openFilePicker(); }}>다시 선택</button><button className="icon-button" aria-label="업로드 복구 기록 지우기" disabled={busy} onClick={clearUploadQueue}><Icon name="close" /></button></section>}
-        {queuedFiles.length > 0 && <section className="upload-queue" aria-label="업로드 파일">
+        {!managerOpen && !downloadIds && !needsNickname && !comparisonGroupId && errorControl()}
+        {recoveryAvailable && !inTrash && !queuedFiles.length && !uploadPhase && <section className="upload-recovery" aria-label="중단된 업로드">
+          <div className="recovery-copy"><strong>중단된 업로드</strong><span>같은 파일을 다시 선택하면 이미 올린 원본은 건너뛰어요.</span></div>
+          <output>{recoveryAvailable.completed.reduce((sum, entry) => sum + entry.count, 0)}/{recoveryAvailable.plannedCount}</output><button className="button secondary" disabled={busy || loading} onClick={() => { recoveringSelection.current = true; openFilePicker(); }}>다시 선택</button><button className="icon-button" aria-label="업로드 복구 기록 지우기" disabled={busy} onClick={clearUploadQueue}><Icon name="close" /></button></section>}
+        {queuedFiles.length > 0 && <section ref={queueRegion} className="upload-queue" aria-label="업로드 파일">
           <div className="queue-toolbar">{uploadFailure && <span role="img" aria-label={uploadFailure === 'connection' ? '연결 실패' : uploadFailure === 'capacity' ? '보관함 용량 초과' : '파일 확인 필요'}><Icon name={uploadFailure === 'connection' ? 'retry' : uploadFailure === 'capacity' ? 'layers' : 'alert'} /></span>}<button className="text-button" aria-label="대기열" aria-expanded={queueOpen} aria-controls="upload-files" onClick={() => setQueueOpen(value => !value)}><Icon name={error ? 'alert' : 'layers'} />대기열 <output>{queuedFiles.length}</output>{rejectedFiles.size > 0 && <span role="img" aria-label="제외할 파일"><Icon name="alert" />{rejectedFiles.size}</span>}</button>
             {!busy && <div className="queue-actions">{rejectedFiles.size > 0 && <button className="button secondary" onClick={removeRejectedFiles}><Icon name="minus" />제외 <span>{rejectedFiles.size}</span></button>}<button className="icon-button" aria-label="대기열 비우기" onClick={clearUploadQueue}><Icon name="close" /></button><button className="button secondary" disabled={!queuedValid} onClick={() => void upload(queuedFiles, true)}><Icon name={error ? 'retry' : 'play'} />{error ? '다시 올리기' : '계속'}</button></div>}
           </div>
@@ -1128,53 +1298,85 @@ export default function App({ initialAuthError = '' }: { initialAuthError?: stri
         <section className="library" aria-label="사진 보관함"><div className="library-top"><span>{photos.length}</span><div className="library-tools">{remote?.album && <div className="photo-tools" role="group" aria-label="사진 도구"><button className="text-button" aria-pressed={comparisonMode} disabled={busy || inTrash} onClick={() => { if (comparisonMode) clearComparison(); else void loadCandidates(); }}><Icon name="sparkles" size={17} />비교</button><button className="icon-button" aria-label="새로고침" disabled={busy} onClick={() => void selectAlbum(remote.album!.id)}><Icon name="retry" /></button>{PUSH_ENABLED && <AlbumNotifications key={`${remote.userId}:${remote.album.id}`} albumId={remote.album.id} userId={remote.userId} active={!busy && !loading} onError={reason => { if (reason instanceof ApprovalRequired) approvalDenied(reason); else setError(reason instanceof Error ? reason.message : '알림 설정 실패'); }} />}</div>}<button className="text-button" disabled={!pendingPhotos.length || busy} onClick={() => setDownloadIds(pendingPhotos.map(p => p.id))}><Icon name="download" size={16} />다운로드 기록 {pendingPhotos.length > 0 && <span>{pendingPhotos.length}</span>}</button></div></div>
           <div className="filter-row"><div className="filter-chips" aria-label="사진 필터">{FILTERS.map(filter => <button key={filter.id} className={`filter-chip ${filters.includes(filter.id) ? 'active' : ''}`} aria-label={filter.label} aria-pressed={filters.includes(filter.id)} disabled={loading || browsingBusy || busy && (filter.id === 'trash' || inTrash)} onClick={() => toggleFilter(filter.id)}>{({ all: '전체', others: '내 사진 제외', mine: '내 사진', unreceived: '받은 사진 제외', duplicates: '중복', trash: '휴지통' })[filter.id]}{filter.id === 'duplicates' && duplicateCount > 0 && <span>{duplicateCount}</span>}</button>)}</div></div>
           <div className="selection-row"><label className="select-all"><input type="checkbox" aria-label="현재 사진 전체 선택" checked={visible.length > 0 && visible.every(p => selected.has(p.id))} disabled={!visible.length || browsingBusy} onChange={event => setSelected(event.target.checked ? new Set(visible.map(p => p.id)) : new Set())} />전체 선택</label><div className="selection-tools"><span>{visible.length}</span><button className="text-button" aria-label="사진 선택" aria-pressed={selectionMode} disabled={browsingBusy || !visible.length} onClick={() => setSelectionMode(value => !value)}>{selectionMode ? '완료' : '선택'}</button><div className="grid-zoom"><button className="icon-button" aria-label="사진 확대" disabled={browsingBusy || columns <= 2} onClick={() => setColumns(value => Math.max(2, value - 1))}><Icon name="plus" size={16} /></button><output aria-label="한 줄 사진 수">{columns}</output><button className="icon-button" aria-label="사진 축소" disabled={browsingBusy || columns >= maxColumns} onClick={() => setColumns(value => Math.min(maxColumns, value + 1))}><Icon name="minus" size={16} /></button></div></div></div>
-          {!comparisonMode && remote?.album && (candidatesLoading ? <div role="status" aria-label="중복 후보 불러오는 중"><span className="loading-dot" /></div> : candidatesError ? <div className="failure-controls" role="group" aria-label="중복 후보 불러오기 실패"><Icon name="alert" /><span className="visually-hidden" role="alert">{candidatesError}</span><button className="icon-button" aria-label="재시도" disabled={busy} onClick={() => void loadCandidates(false)}><Icon name="retry" /></button></div> : null)}
+          {!comparisonMode && remote?.album && (candidatesLoading ? <div role="status" aria-label="중복 후보 불러오는 중"><span className="loading-dot" /></div> : candidatesError ? <div className="failure-controls" role="group" aria-label="중복 후보 불러오기 실패"><Icon name="alert" /><span role="alert">{visibleError(candidatesError)}</span><button className="icon-button" aria-label="재시도" disabled={busy} onClick={() => void loadCandidates(false)}><Icon name="retry" /></button></div> : null)}
           {comparisonMode && remote?.album ? <section className="similar-board" aria-label="비교 후보" aria-busy={candidatesLoading}>
             <header className="similar-board-header"><h2>비교</h2><div className="candidate-counts"><output aria-label="비교 후보 수">{candidates ? candidateGroups.length : '—'}</output>{candidates && <><span role="img" aria-label={`분석 완료 ${candidates.analyzed}`}><Icon name="check" size={16} />{candidates.analyzed}</span>{candidates.pending > 0 && <span role="img" aria-label={`분석 대기 ${candidates.pending}`}><Icon name="clock" size={16} />{candidates.pending}</span>}{candidates.failed > 0 && <span role="img" aria-label={`분석 실패 ${candidates.failed}`}><Icon name="alert" size={16} />{candidates.failed}</span>}</>}<button className="icon-button" aria-label="후보 새로고침" disabled={busy || candidatesLoading} onClick={() => void loadCandidates()}><Icon name="retry" /></button></div></header>
-            {candidatesLoading ? <div className="empty-state" role="status" aria-label="비교 후보 불러오는 중"><span className="loading-dot" /></div> : candidatesError ? <div className="failure-controls" role="group" aria-label="비교 후보 불러오기 실패"><Icon name="alert" /><span className="visually-hidden" role="alert">{candidatesError}</span><button className="icon-button" aria-label="재시도" disabled={busy} onClick={() => void loadCandidates()}><Icon name="retry" /></button></div> : candidateGroups.length > 0 ? <div className="candidate-grid">{candidateGroups.map((group, index) => <button className="candidate-group" key={group.id} aria-label={`비교 후보 ${index + 1} 열기`} onClick={() => { setComparisonPage(0); setComparisonGroupId(group.id); }}><div className="candidate-previews">{group.photos.slice(0, 4).map(photo => <div key={photo.id}><Preview photo={photo} thumbnailOnly /></div>)}</div><span><Icon name="layers" size={16} /><output>{group.photos.length}</output></span></button>)}</div> : <div className="empty-state"><Icon name="layers" size={48} />{candidates && <output>0</output>}{candidates && candidates.groups.length > 0 && <button className="button secondary" onClick={() => toggleFilter('all')}>필터 초기화</button>}</div>}
+            {candidatesLoading ? <div className="empty-state" role="status" aria-label="비교 후보 불러오는 중"><span className="loading-dot" /></div> : candidatesError ? <div className="failure-controls" role="group" aria-label="비교 후보 불러오기 실패"><Icon name="alert" /><span role="alert">{visibleError(candidatesError)}</span><button className="icon-button" aria-label="재시도" disabled={busy} onClick={() => void loadCandidates()}><Icon name="retry" /></button></div> : candidateGroups.length > 0 ? <div className="candidate-grid">{candidateGroups.map((group, index) => <button className="candidate-group" key={group.id} aria-label={`비교 후보 ${index + 1} 열기`} onClick={() => { setComparisonPage(0); setComparisonGroupId(group.id); }}><div className="candidate-previews">{group.photos.slice(0, 4).map(photo => <div key={photo.id}><Preview photo={photo} thumbnailOnly /></div>)}</div><span><Icon name="layers" size={16} /><output>{group.photos.length}</output></span></button>)}</div> : <div className="empty-state"><Icon name="layers" size={48} />{candidates && <output>0</output>}{candidates && candidates.groups.length > 0 && <button className="button secondary" onClick={() => toggleFilter('all')}>필터 초기화</button>}</div>}
           </section> : loading ? <div className="empty-state" aria-label="보관함 불러오는 중"><span className="loading-dot" /></div> : photos.length === 0 ? <div className="empty-state"><Icon name={inTrash ? "trash" : "image"} size={56} />{!inTrash && <button className="button primary" aria-label="첫 사진 올리기" disabled={busy || queuedFiles.length > 0} onClick={openFilePicker}><Icon name="plus" />올리기</button>}</div> : !visible.length ? <div className="empty-state"><Icon name="image" size={48} /><button className="button secondary" onClick={() => toggleFilter('all')}>필터 초기화</button></div> : <PhotoGrid ids={visibleIds} selected={selected} onSelectionChange={setSelected} selectionMode={selectionMode} disabled={browsingBusy || loading || !!viewerId || !!processingPhotoId || !!comparisonGroupId || managerOpen || needsNickname || !!downloadIds} columns={columns} maxColumns={maxColumns} onColumnsChange={setColumns}>{visible.map(photo => <PhotoCard key={photo.id} photo={photo} member={member} members={members} selectionMode={selectionMode} selected={selected.has(photo.id)} onSelect={() => selectPhoto(photo.id)} onView={() => { if (selectionMode) { selectPhoto(photo.id); return; } const stack = stacks.find(value => value.representative.id === photo.id); if (!uploadPhase && stack && stack.photos.length > 1) { setComparisonPage(0); setComparisonGroupId(stack.id); } else setViewerId(photo.id); }} stackCount={stacksByPhoto.get(photo.id)?.photos.length} stackPhotos={stacksByPhoto.get(photo.id)?.photos} busy={browsingBusy} onProcessing={() => setProcessingPhotoId(photo.id)} />)}{!inTrash && <button className="add-card" aria-label="사진 더 올리기" disabled={busy || queuedFiles.length > 0} onClick={openFilePicker}><Icon name="plus" size={32} /></button>}</PhotoGrid>}
         </section>
       </>}
     </main>
     {pickerPending && !uploadPhase && <aside className="upload-status picker-status" role="status" aria-label="사진 준비 중"><span className="upload-spinner" aria-hidden="true" /><button className="icon-button" aria-label="선택 취소" onClick={() => { pickerSource.current = { epoch: -1, albumId: undefined, local: false }; setPickerPending(false); recoveringSelection.current = false; }}><Icon name="close" /></button></aside>}
-    {uploadSummary && !pickerPending && <aside className="upload-status batch-status" role="status" aria-label={uploadPhase === 'preparing' ? '사진 준비 중' : uploadPhase === 'finishing' ? '사진 목록 갱신 중' : uploadPhase ? '사진 업로드 중' : queuedFiles.length ? (error ? '업로드 중단' : '업로드 일시정지') : '업로드 완료'}>
-      {uploadPhase && !stopRequested ? <span className="upload-spinner" aria-hidden="true" /> : <Icon name={error ? 'alert' : queuedFiles.length || stopRequested ? 'pause' : 'check'} />}
-      <div className="batch-meters"><div><output aria-label="완료 파일">{uploadSummary.done}/{uploadSummary.total}</output><output aria-label="완료 용량">{formatBytes(uploadSummary.bytes)} / {formatBytes(uploadSummary.totalBytes)}</output></div><progress aria-label="업로드 진행" max={Math.max(1, uploadSummary.total)} value={uploadPhase === 'preparing' || uploadPhase === 'uploading' && !uploadSummary.done ? undefined : uploadSummary.done} /></div>
-      {uploadPhase ? <button className="icon-button" aria-label="업로드 일시정지" disabled={stopRequested || uploadPhase === 'finishing'} onClick={() => { uploadStop.current = true; setStopRequested(true); }}><Icon name="pause" /></button> : queuedFiles.length ? <button className="icon-button" aria-label={error ? '남은 파일 다시 올리기' : '업로드 계속'} disabled={busy || !queuedValid} onClick={() => void upload(queuedFiles, true)}><Icon name={error ? 'retry' : 'play'} /></button> : <button className="icon-button" aria-label="업로드 상태 닫기" onClick={() => setUploadSummary(null)}><Icon name="close" /></button>}
+    {uploadSummary && !pickerPending && <aside className="upload-status batch-status" role="status" aria-label={uploadStatus}>
+      <div className="batch-meters">
+        <div className="batch-phase">
+          <strong>{uploadPhase && stopRequested ? '일시정지 중' : recoveryChecked !== null ? '원본 확인 중' : uploadStatus}</strong>
+          {recoveryChecked !== null ? <span>{recoveryChecked}/{uploadSummary.total} 확인</span>
+            : !uploadPhase && rejectedFiles.size ? <span className="batch-invalid">{rejectedFiles.size}개 확인 필요</span>
+            : remainingUploads > 0 && <span>{remainingUploads}개 남음</span>}
+        </div>
+        <progress aria-label="업로드 진행" max={Math.max(1, uploadSummary.total)} value={recoveryChecked ?? (uploadPhase === 'preparing' ? undefined : uploadSummary.done)} />
+        <div><output aria-label="완료 파일">{uploadSummary.done}/{uploadSummary.total}</output>
+          {uploadPhase !== 'preparing' && <output aria-label="완료 용량">{formatBytes(uploadSummary.bytes)} / {formatBytes(uploadSummary.totalBytes)}</output>}
+        </div>
+      </div>
+      {uploadPhase ? <button className="batch-action" aria-label="업로드 일시정지" disabled={stopRequested || uploadPhase === 'finishing'} onClick={() => { uploadStop.current = true; setStopRequested(true); }}><Icon name="pause" />일시정지</button>
+        : rejectedFiles.size ? <button className="batch-action" onClick={showRejectedUploads}><Icon name="alert" />파일 확인</button>
+        : queuedFiles.length ? <button className="batch-action" aria-label={error ? '남은 파일 다시 올리기' : '업로드 계속'} disabled={busy || !queuedValid} onClick={() => void upload(queuedFiles, true)}><Icon name={error ? 'retry' : 'play'} />{error ? '다시 올리기' : '계속'}</button>
+        : <button className="icon-button" aria-label="업로드 상태 닫기" onClick={() => setUploadSummary(null)}><Icon name="close" /></button>}
     </aside>}
     {processingPhotoId && photos.some(photo => photo.id === processingPhotoId) && <Modal label="처리 상태" onClose={() => setProcessingPhotoId(null)} className="download-dialog processing-dialog"><header className="dialog-header"><h2>처리 상태</h2><button className="icon-button" aria-label="처리 상태 닫기" onClick={() => setProcessingPhotoId(null)}><Icon name="close" /></button></header>{photos.filter(photo => photo.id === processingPhotoId).map(photo => <div className="processing-details" key={photo.id}>{(['thumbnail', 'vision'] as const).map(kind => { const job = photo.processing?.[kind]; return job && <ProcessingIndicator key={kind} photo={photo} kind={kind} job={job} disabled={busy} onRetry={() => { setProcessingPhotoId(null); void retryPhotoProcessing(photo, kind); }} />; })}</div>)}</Modal>}
     {needsNickname && <Modal label="닉네임 설정" onClose={() => {}} className="download-dialog"><header className="dialog-header"><h2>닉네임</h2></header>{errorControl()}<form className="member-name-form" onSubmit={event => { event.preventDefault(); void saveNickname(); }}><label htmlFor="member-nickname">닉네임<input id="member-nickname" aria-label="닉네임" value={nickname} onChange={event => setNickname(event.target.value)} maxLength={24} required disabled={busy} autoComplete="nickname" autoFocus /></label><button className="button primary" disabled={busy || !nickname.trim()}>완료</button></form></Modal>}
     <input key={pickerGeneration} ref={fileInput} className="visually-hidden" type="file" multiple accept="image/*,video/*" aria-label="사진 파일 선택" onChange={onFiles} />
-    {selectedPhotos.length > 0 && (localMode || remote?.album) && <aside className="download-tray" aria-label="선택한 사진"><div className="tray-count"><span>{selectedPhotos.length}</span><small>{formatBytes(selectedPhotos.reduce((sum, photo) => sum + photo.size, 0))}</small></div><div className="tray-actions"><button className="text-button" onClick={() => setSelected(new Set())}>선택 해제</button><button className="button secondary" aria-label={inTrash ? "선택 복원" : "휴지통으로 이동"} disabled={busy || !selectedPhotos.every(canManagePhoto)} onClick={() => void moveToTrash(selectedPhotos.map(photo => photo.id), !inTrash)}><Icon name={inTrash ? "retry" : "trash"} />{inTrash ? "복원" : "휴지통"}</button>{!inTrash && <button className="button primary" aria-label="선택 다운로드" onClick={() => setDownloadIds(selectedPhotos.map(photo => photo.id))} disabled={busy || !downloadReady}><Icon name="download" />다운로드</button>}</div></aside>}
+    {selectedPhotos.length > 0 && (localMode || remote?.album) && <aside className="download-tray" aria-label="선택한 사진"><div className="tray-count"><span>{selectedPhotos.length}</span><small>{formatBytes(selectedPhotos.reduce((sum, photo) => sum + photo.size, 0))}</small></div><div className="tray-actions"><button className="text-button" onClick={() => setSelected(new Set())}>선택 해제</button><button className="button secondary" aria-label={inTrash ? "선택 복원" : "휴지통으로 이동"} disabled={busy || !selectedPhotos.every(canManagePhoto)} onClick={() => void moveToTrash(selectedPhotos.map(photo => photo.id), !inTrash)}><Icon name={inTrash ? "retry" : "trash"} />{inTrash ? "복원" : "휴지통"}</button>{!inTrash && <button className="button primary" aria-label="선택 다운로드" onClick={() => setDownloadIds(selectedPhotos.map(photo => photo.id))} disabled={busy || !downloadReady}><Icon name="download" /><span><span className="mobile-save">저장·</span>다운로드</span></button>}</div></aside>}
     {dragging && <div className="drop-overlay" aria-label="사진 업로드" onDragOver={event => event.preventDefault()} onDragLeave={() => setDragging(false)} onDrop={drop}><Icon name="plus" size={64} /></div>}
-    {comparisonGroupId && comparisonPhotos.length >= 2 && !viewerId && <Comparison key={comparisonGroupId} photos={comparisonPhotos} initialPage={comparisonPage} representativeId={stacks.find(stack => stack.id === comparisonGroupId)?.representative.id} onRepresentative={id => void chooseRepresentative(id)} onSeparate={id => void separatePhoto(id)} failure={error ? <div className="failure-controls" role="group" aria-label={separationRetry.current ? "사진 분리 실패" : "대표사진 변경 실패"}><Icon name="alert" /><span className="visually-hidden" role="alert">{error}</span>{(separationRetry.current || representativeRetryId.current) && <button className="icon-button" aria-label="재시도" disabled={busy} onClick={() => { const retry = separationRetry.current; if (retry) void separatePhoto(retry.photoId, retry.groupId); else if (representativeRetryId.current) void chooseRepresentative(representativeRetryId.current); }}><Icon name="retry" /></button>}<button className="icon-button" aria-label="오류 닫기" onClick={() => setError('')}><Icon name="close" /></button></div> : null} selected={selected} selectedCount={selectedPhotos.length} busy={busy} onSelect={id => selectPhoto(representativeDownloadIds([id], stacks)[0] ?? id)} onClose={() => setComparisonGroupId(null)} onView={(id, page) => { setComparisonPage(page); returnComparisonId.current = comparisonGroupId; setComparisonGroupId(null); setViewerId(id); }} onDownload={() => { setComparisonGroupId(null); returnComparisonId.current = null; setDownloadIds(selectedPhotos.map(photo => photo.id)); }} />}
+    {comparisonGroupId && comparisonPhotos.length >= 2 && !viewerId && <Comparison key={comparisonGroupId} photos={comparisonPhotos} initialPage={comparisonPage} representativeId={stacks.find(stack => stack.id === comparisonGroupId)?.representative.id} onRepresentative={id => void chooseRepresentative(id)} onSeparate={id => void separatePhoto(id)} failure={error ? <div className="failure-controls" role="group" aria-label={separationRetry.current ? "사진 분리 실패" : "대표사진 변경 실패"}><Icon name="alert" /><strong role="alert">{visibleError(error)}</strong>{(separationRetry.current || representativeRetryId.current) && <button className="icon-button" aria-label="재시도" disabled={busy} onClick={() => { const retry = separationRetry.current; if (retry) void separatePhoto(retry.photoId, retry.groupId); else if (representativeRetryId.current) void chooseRepresentative(representativeRetryId.current); }}><Icon name="retry" /></button>}<button className="icon-button" aria-label="오류 닫기" onClick={() => setError('')}><Icon name="close" /></button></div> : null} selected={selected} selectedCount={selectedPhotos.length} busy={busy} onSelect={id => selectPhoto(representativeDownloadIds([id], stacks)[0] ?? id)} onClose={() => setComparisonGroupId(null)} onView={(id, page) => { setComparisonPage(page); returnComparisonId.current = comparisonGroupId; setComparisonGroupId(null); setViewerId(id); }} onDownload={() => { setComparisonGroupId(null); returnComparisonId.current = null; setDownloadIds(selectedPhotos.map(photo => photo.id)); }} />}
     {viewerId && visible.length > 0 && <Viewer photos={returnComparisonId.current ? stacks.find(stack => stack.id === returnComparisonId.current)?.photos ?? photos.filter(photo => photo.id === viewerId) : visible} initialId={viewerId} busy={busy} trashMode={inTrash} canManage={canManagePhoto} onTrash={id => void moveToTrash([id], !inTrash)} onClose={() => { setViewerId(null); if (returnComparisonId.current) { setComparisonGroupId(returnComparisonId.current); returnComparisonId.current = null; } }} onDownload={id => { setViewerId(null); returnComparisonId.current = null; setDownloadIds(representativeDownloadIds([id], stacks)); }} onNotice={setNotice} />}
-    {downloadIds && <Modal label="선택 사진 다운로드" onClose={() => { if (!busy) setDownloadIds(null); }} className="download-dialog"><header className="dialog-header"><h2>다운로드</h2><button className="icon-button" disabled={busy} aria-label="다운로드 창 닫기" onClick={() => setDownloadIds(null)}><Icon name="close" /></button></header>
-      {errorControl()}{downloadParts.length <= 1 ? <button className="button primary batch-download" disabled={busy || !downloadReady || !normalizedDownloadIds?.length} onClick={() => void downloadBatch()}><Icon name="download" />일괄 다운로드 <span>{normalizedDownloadIds?.length}</span></button> : <div className="download-parts" role="group" aria-label="나눠 받기">{downloadParts.map((part, index) => {
+    {downloadIds && <Modal label="선택 사진 다운로드" onClose={() => { if (!busy) setDownloadIds(null); }} className="download-dialog export-dialog"><header className="dialog-header"><h2>저장 및 다운로드</h2><button className="icon-button" disabled={busy} aria-label="다운로드 창 닫기" onClick={() => setDownloadIds(null)}><Icon name="close" /></button></header>
+      {errorControl()}
+      {downloadReady && downloadPhotos.length > 0 && <PhotoSharePanel
+        key={JSON.stringify([downloadEpoch, member, activeAlbumId, normalizedDownloadIds])}
+        photos={downloadPhotos} busy={busy} run={mutate} read={originalBlob} resolve={resolveDownloadPhotos}
+        current={() => downloadEpoch === sourceEpoch.current && (!activeAlbumId || !isAccountSignedOut())}
+        record={ids => downloadState(ids, 'requested')}
+        confirm={ids => downloadState(ids, 'received')} member={member}
+      />}
+      {downloadParts.length <= 1 ? <button className="button primary batch-download" disabled={busy || !downloadReady || !normalizedDownloadIds?.length} onClick={() => void downloadBatch()}><Icon name="download" />일괄 다운로드 <span>{downloadPhotos.length > 1 ? 'ZIP' : '원본'} · {downloadPhotos.length}개</span></button> : <div className="download-parts" role="group" aria-label="나눠 받기">{downloadParts.map((part, index) => {
         const requested = part.every(photo => requestedDownloadIds.has(photo.id));
         return <button key={part.map(photo => photo.id).join(':')} className="button secondary download-part" disabled={busy || !downloadReady} aria-label={`${index + 1}/${downloadParts.length} 묶음 ${requested ? '다시 다운로드' : '다운로드'}`} onClick={() => void downloadBatch(part.map(photo => photo.id), index + 1)}><Icon name={requested ? 'retry' : 'download'} /><strong>{index + 1}/{downloadParts.length}</strong><span>{part.length}</span><span>{formatBytes(part.reduce((sum, photo) => sum + photo.size, 0))}</span>{requested && <span className="visually-hidden">다운로드 요청됨</span>}</button>;
       })}</div>}<div className="download-capacity"><span>{formatBytes(downloadSize)}</span>{downloadParts.length > 1 && <span>{downloadParts.length} 묶음</span>}{downloadParts.length === 1 && (normalizedDownloadIds?.length ?? 0) > 1 && <span>/ {formatBytes(MAX_ARCHIVE_BYTES)}</span>}</div>
       {busy && progress && <div className="queue-progress"><progress value={progress.done} max={progress.total} aria-label="다운로드 진행" /><output>{progress.done}/{progress.total}</output></div>}
-      <div className="download-list">{(normalizedDownloadIds ?? []).map(id => photos.find(photo => photo.id === id)).filter((photo): photo is Photo => !!photo).map(photo => <div key={photo.id} className="download-item"><div className="download-thumb"><Preview photo={photo} /></div><div className="download-item-info"><strong>{photo.name}</strong><small>{formatBytes(photo.size)}</small><span role="img" aria-label={photo.receivedBy.includes(member) ? '받았음 확인' : photo.requestedBy.includes(member) ? '다운로드 요청됨' : '아직 요청하지 않음'}><Icon name={photo.receivedBy.includes(member) ? 'check' : photo.requestedBy.includes(member) ? 'download' : 'image'} size={16} /></span></div><button className="icon-button" aria-label={`${photo.name} 다운로드 선택 해제`} disabled={busy} onClick={() => setDownloadIds(current => current?.filter(id => representativeDownloadIds([id], stacks)[0] !== photo.id) ?? null)}><Icon name="close" /></button><div className="receipt-actions">{photo.requestedBy.includes(member) && <><button className="icon-button" disabled={busy} aria-label="받았음 확인" aria-pressed={photo.receivedBy.includes(member)} onClick={() => void mutate(() => downloadState([photo.id], photo.receivedBy.includes(member) ? 'reset' : 'received'))}><Icon name="check" /></button><button className="icon-button" disabled={busy} aria-label="기록 되돌리기" onClick={() => void mutate(() => downloadState([photo.id], 'reset'))}><Icon name="retry" /></button></>}</div><button className="icon-button outlined" disabled={busy || !downloadReady} aria-label={`${photo.name} 원본 다운로드`} onClick={() => void download(photo)}><Icon name="download" /></button></div>)}</div></Modal>}
+      <div className="download-list">{downloadPhotos.map(photo => <div key={photo.id} className="download-item"><div className="download-thumb"><Preview photo={photo} thumbnailOnly /></div><div className="download-item-info"><strong>{photo.name}</strong><small>{formatBytes(photo.size)}</small><span role="img" aria-label={photo.receivedBy.includes(member) ? '받았음 확인' : photo.requestedBy.includes(member) ? '다운로드 요청됨' : '아직 요청하지 않음'}><Icon name={photo.receivedBy.includes(member) ? 'check' : photo.requestedBy.includes(member) ? 'download' : 'image'} size={16} /></span></div><button className="icon-button" aria-label={`${photo.name} 다운로드 선택 해제`} disabled={busy} onClick={() => setDownloadIds(current => current?.filter(id => representativeDownloadIds([id], stacks)[0] !== photo.id) ?? null)}><Icon name="close" /></button><div className="receipt-actions">{photo.requestedBy.includes(member) && <><button className="icon-button" disabled={busy} aria-label="받았음 확인" aria-pressed={photo.receivedBy.includes(member)} onClick={() => void mutate(() => downloadState([photo.id], photo.receivedBy.includes(member) ? 'reset' : 'received'))}><Icon name="check" /><span className="receipt-label">{photo.receivedBy.includes(member) ? '받았음' : '수령 확인'}</span></button><button className="icon-button" disabled={busy} aria-label="기록 되돌리기" onClick={() => void mutate(() => downloadState([photo.id], 'reset'))}><Icon name="retry" /></button></>}</div><button className="icon-button outlined" disabled={busy || !downloadReady} aria-label={`${photo.name} 원본 다운로드`} onClick={() => void download(photo)}><Icon name="download" /></button></div>)}</div></Modal>}
     {memberRemoval && <Modal label="멤버 변경 확인" onClose={() => { if (!busy) setMemberRemoval(null); }} className="download-dialog"><header className="dialog-header"><h2>{memberRemoval.name}</h2><button className="icon-button" aria-label="멤버 변경 취소" disabled={busy} onClick={() => setMemberRemoval(null)}><Icon name="close" /></button></header>{errorControl()}<button className="button primary" disabled={busy} onClick={() => void removeMember()}>{memberRemoval.id === remote?.userId ? '나가기' : '내보내기'}</button></Modal>}
-    {managerOpen && !memberRemoval && <Modal label="공유보관함 관리" onClose={dismissManager} className="download-dialog shared-dialog"><header className="dialog-header"><div><h2>{incomingInvite ? '참여' : !remote ? '로그인' : { create: '새 보관함', join: '초대 참여', invite: '친구 초대', settings: '보관함 설정', account: '계정' }[managerView]}</h2>{!incomingInvite && remote?.album && ['invite', 'settings'].includes(managerView) && <strong className="dialog-context">{remote.album.title}</strong>}</div><button className="icon-button" disabled={busy} aria-label="공유보관함 관리 닫기" onClick={dismissManager}><Icon name="close" /></button></header>
-      {!incomingInvite && errorControl()}{!remote ? <div className="connect-actions">{incomingInvite && errorControl()}{approvalCode !== null && <section className="approval-pending" aria-label="계정 승인 대기"><Icon name="lock" size={40} /><output aria-label="계정 코드">{approvalCode}</output><button className="icon-button" disabled={busy || loading} aria-label="새로고침" onClick={() => void connectShared()}><Icon name="retry" /></button></section>}
-        {googleButton()}<button className="button secondary" disabled={busy || loading || !passkeySupported()} onClick={() => void connectShared(true)}>패스키로 로그인</button><button className="button secondary" disabled={busy || loading} onClick={() => void connectShared()}>기기 계정으로 계속</button>
-        {approvalCode !== null && <button className="button secondary" disabled={busy || !passkeySupported()} onClick={() => void mutate(async () => { await registerPasskey(); setPasskeyRegistered(true); return []; }, '패스키 등록 완료')}>{passkeyRegistered ? <Icon name="check" /> : <Icon name="lock" />}패스키 등록</button>}
-        <button className="text-button" disabled={busy} onClick={() => void returnLocal()}>기기 보관함</button>
+    {managerOpen && !memberRemoval && <Modal label="공유보관함 관리" onClose={dismissManager} className="download-dialog shared-dialog"><header className="dialog-header"><div><h2>{incomingInvite ? '공유보관함 초대' : !remote ? '로그인' : { create: '새 보관함', join: '초대 참여', invite: '친구 초대', settings: '보관함 설정', account: '계정' }[managerView]}</h2>{!incomingInvite && remote?.album && ['invite', 'settings'].includes(managerView) && <strong className="dialog-context">{remote.album.title}</strong>}</div><button className="icon-button" disabled={busy} aria-label="공유보관함 관리 닫기" onClick={dismissManager}><Icon name="close" /></button></header>
+      {!remote ? <div className="connect-actions">
+        {errorControl()}
+        {approvalCode !== null ? <section className="approval-pending" aria-label="계정 승인 대기">
+          <Icon name="clock" size={28} /><h3>관리자 승인 대기 중</h3>
+          {approvalCode && <><span>계정 코드</span><output aria-label="계정 코드">{approvalCode}</output></>}
+          <button className="button primary" disabled={busy || loading} onClick={() => void connectShared()}><Icon name="retry" />승인 상태 확인</button>
+          <button className="text-button" disabled={busy || !passkeySupported() || passkeyRegistered}
+            onClick={() => void mutate(async () => { await registerPasskey(); setRegisteredFor(server.userId ?? null); return []; }, '패스키 등록 완료')}>
+            {passkeyRegistered ? '패스키 등록 완료' : '패스키 등록'}
+          </button>
+        </section> : incomingInvite && <strong>로그인하면 초대받은 보관함에 참여해요.</strong>}
+        {approvalCode !== null && <strong>다른 계정으로 로그인</strong>}
+        {loginActions()}
+        {!incomingInvite && <button className="text-button" disabled={busy} onClick={() => void returnLocal()}>기기 보관함</button>}
       </div> : incomingInvite ? <section aria-label="초대 참여" aria-busy={busy}>
         {inviteFailure ? <form className="shared-form" onSubmit={event => { event.preventDefault(); void joinSharedAlbum(); }}>
           <span role="img" aria-label={inviteFailure === 'invalid' ? '사용할 수 없는 초대' : inviteFailure === 'full' ? '보관함 인원 제한' : '초대 참여 실패'}><Icon name={inviteFailure === 'invalid' ? 'close' : inviteFailure === 'full' ? 'user' : 'alert'} size={40} /></span>
-          <span className="visually-hidden" role="alert">{error}</span>
-          <label htmlFor="incoming-token">초대 링크</label><input id="incoming-token" aria-label="초대 링크" value={inviteToken} maxLength={2048} required disabled={busy} onChange={event => setInviteToken(event.target.value)} />
+          <strong role="alert">{visibleError(error)}</strong>
+          <label htmlFor="incoming-token">{inviteFailure === 'invalid' ? '새 초대 링크' : '초대 링크'}</label><input id="incoming-token" aria-label="초대 링크" value={inviteToken} maxLength={2048} required disabled={busy} onChange={event => setInviteToken(event.target.value)} />
           <button className="button primary" disabled={busy || !inviteToken.trim()}>{inviteFailure === 'invalid' ? '참여' : '재시도'}</button>
         </form> : <div className="empty-state" role="status" aria-label="보관함 참여 중"><span className="loading-dot" /></div>}
       </section> : <>
-        {managerView === 'create' && <form className="shared-form focused-form" onSubmit={event => { event.preventDefault(); void createSharedAlbum(); }}><label htmlFor="album-name">보관함 이름</label><input id="album-name" aria-label="보관함 이름" value={albumTitle} maxLength={80} required onChange={event => setAlbumTitle(event.target.value)} disabled={busy} /><label htmlFor="owner-nickname">닉네임</label><input id="owner-nickname" aria-label="닉네임" value={ownerNickname} maxLength={24} required autoComplete="nickname" onChange={event => setOwnerNickname(event.target.value)} disabled={busy} /><button className="button primary" disabled={busy || !albumTitle.trim() || !ownerNickname.trim()}>만들기</button></form>}
+        {errorControl()}
+        {managerView === 'create' && <form className="shared-form focused-form" onSubmit={event => { event.preventDefault(); void createSharedAlbum(); }}><aside className="retention-policy"><strong>생성일부터 7일간 보관</strong>보관함 주인은 한 번만 7일 무료 연장할 수 있어요. 만료되면 보관함과 사진·동영상이 자동 삭제돼요.</aside><label htmlFor="album-name">보관함 이름</label><input id="album-name" aria-label="보관함 이름" value={albumTitle} maxLength={80} required onChange={event => setAlbumTitle(event.target.value)} disabled={busy} /><label htmlFor="owner-nickname">닉네임</label><input id="owner-nickname" aria-label="닉네임" value={ownerNickname} maxLength={24} required autoComplete="nickname" onChange={event => setOwnerNickname(event.target.value)} disabled={busy} /><button className="button primary" disabled={busy || !albumTitle.trim() || !ownerNickname.trim()}>만들기</button></form>}
         {managerView === 'join' && <form className="shared-form focused-form" onSubmit={event => { event.preventDefault(); void joinSharedAlbum(); }}><label htmlFor="invite-token">초대 코드</label><input id="invite-token" aria-label="초대 코드" value={inviteToken} onChange={event => setInviteToken(event.target.value)} maxLength={2048} required disabled={busy} aria-invalid={!!error && !!inviteToken} /><button className="button primary" disabled={busy || !inviteToken.trim()}>참여</button></form>}
         {managerView === 'invite' && inviteLink && <section className="invite-panel" aria-label="친구 초대"><label htmlFor="share-link">초대 링크</label><input id="share-link" aria-label="초대 링크" value={inviteLink} readOnly onFocus={event => event.target.select()} /><div className="invite-actions">{typeof navigator.share === 'function' && <button className="button primary" disabled={busy} onClick={() => void shareInvite()}><Icon name="share" />공유하기</button>}<button className={`button ${typeof navigator.share === 'function' ? 'secondary' : 'primary'}`} aria-label="초대 링크 복사" disabled={busy} onClick={async () => { try { await navigator.clipboard.writeText(inviteLink); setCopied(true); } catch { setCopied(false); document.getElementById('share-link')?.focus(); } }}><Icon name={copied ? 'check' : 'copy'} />링크 복사</button></div><dl className="invite-expiry"><dt>만료</dt><dd><time dateTime={new Date(inviteExpires).toISOString()}>{new Date(inviteExpires).toLocaleString('ko-KR', { month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</time></dd></dl><button className="text-button invite-renew" disabled={busy} onClick={() => void invite(true)}><Icon name="retry" size={17} />링크 재발급</button></section>}
         {managerView === 'settings' && remote.album && <section className="member-settings" aria-label="보관함 설정"><h3>멤버 <span>{remote.members.length}</span></h3>{remote.album.ownerId !== remote.userId && <button className="button secondary" disabled={busy} onClick={() => setMemberRemoval({ id: remote.userId, name: remote.album!.title })}>보관함 나가기</button>}<ul className="settings-member-list">{remote.members.map(value => <li key={value.id}><span className="avatar" aria-hidden="true" style={{ background: value.color }}>{value.name.slice(0, 1)}</span><span>{value.name}</span>{value.id === remote.album!.ownerId && <span role="img" aria-label="보관함 주인"><Icon name="star" size={16} /></span>}{remote.album!.ownerId === remote.userId && value.id !== remote.userId && <button className="icon-button" aria-label={`${value.name} 내보내기`} disabled={busy} onClick={() => setMemberRemoval({ id: value.id, name: value.name })}><Icon name="minus" /></button>}</li>)}</ul><form className="member-name-form" onSubmit={event => { event.preventDefault(); void saveNickname(); }}><label htmlFor="own-nickname">내 닉네임<input id="own-nickname" aria-label="내 닉네임" value={nickname} maxLength={24} required disabled={busy} onChange={event => setNickname(event.target.value)} /></label><button className="button secondary" disabled={busy || !nickname.trim()}>저장</button></form></section>}
-        {managerView === 'account' && <div className="account-actions"><div className="account-identity"><span>계정</span><code>{remote.userId}</code></div>{GOOGLE_LOGIN_ENABLED && <button className="button secondary" disabled={busy} onClick={() => void switchGoogleAccount()}>Google 계정 전환</button>}<button className="button secondary" disabled={busy} onClick={signOut}>로그아웃</button>{googleButton(true)}<button className="button secondary" disabled={busy || !passkeySupported()} onClick={() => void mutate(async () => { await registerPasskey(); setPasskeyRegistered(true); return photos; }, '패스키 등록 완료')}>{passkeyRegistered ? <Icon name="check" /> : <Icon name="lock" />}패스키 등록</button><button className="button secondary" disabled={busy} onClick={() => void returnLocal()}><Icon name="image" />기기 보관함</button></div>}
+        {managerView === 'account' && <div className="account-actions"><div className="account-identity"><span>계정</span><code>{remote.userId}</code></div>{GOOGLE_LOGIN_ENABLED && <button className="button secondary" disabled={busy} onClick={() => void switchGoogleAccount()}>Google 계정 전환</button>}<button className="button secondary" disabled={busy} onClick={signOut}>로그아웃</button>{googleButton(true)}<button className="button secondary" disabled={busy || !passkeySupported()} onClick={() => void mutate(async () => { await registerPasskey(); setRegisteredFor(server.userId ?? null); return photos; }, '패스키 등록 완료')}>{passkeyRegistered ? <Icon name="check" /> : <Icon name="lock" />}패스키 등록</button><button className="button secondary" disabled={busy} onClick={() => void returnLocal()}><Icon name="image" />기기 보관함</button></div>}
       </>}
     </Modal>}
   </div></ApprovalContext.Provider>;

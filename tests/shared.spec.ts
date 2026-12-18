@@ -15,6 +15,7 @@ async function client<T>(page: Page, operation: string, payload: Record<string, 
       case 'identity': { await server.token(); return { userId: server.userId }; }
       case 'list': return api.listAlbums();
       case 'create': return api.createAlbum(payload.title as string, '합성 멤버');
+      case 'extend': return api.extendAlbum(payload.albumId as string);
       case 'invite': return api.createInvite(payload.albumId as string);
       case 'join': return api.joinInvite(payload.token as string, '합성 멤버');
       case 'get': return api.getAlbum(payload.albumId as string, payload.trashed === true);
@@ -62,11 +63,13 @@ async function connectApprovedUi(page: Page) {
   await expect(page.getByRole('region', { name: '계정 승인 대기', exact: true })).toBeVisible();
   const identity = await client<{ userId: string }>(page, 'identity');
   await setApproval(page, identity.userId);
-  await page.getByRole('button', { name: '새로고침', exact: true }).click();
+  await page.getByRole('region', { name: '계정 승인 대기' }).getByRole('button', { name: '승인 상태 확인', exact: true }).click();
   await page.getByRole('region', { name: '여행 보관함 목록' }).getByRole('button', { name: '새 보관함', exact: true }).click();
   await expect(page.getByLabel('보관함 이름', { exact: true })).toBeVisible();
   const manager = page.getByRole('dialog', { name: '공유보관함 관리' });
   await expect(manager.getByRole('button', { name: '만들기', exact: true })).toBeDisabled();
+  await expect(manager).toContainText('생성일부터 7일간 보관');
+  await expect(manager).toContainText('자동 삭제');
   await manager.getByLabel('닉네임', { exact: true }).fill('여행 주인');
 }
 
@@ -120,7 +123,12 @@ test('four real device-key users share two albums through gateway/core and prese
     await Promise.all(pages.map(page => page.goto('./')));
     const identities = await Promise.all(pages.map(page => approveIdentity(page)));
     expect(new Set(identities.map(identity => identity.userId)).size).toBe(4);
-    const album = await client<{ id: string; title: string }>(pages[0]!, 'create', { title: '함께한 여행' });
+    const album = await client<{ id: string; createdAt: number; expiresAt: number }>(pages[0]!, 'create', { title: '함께한 여행' });
+    const week = 7 * 86_400_000;
+    expect(album.expiresAt).toBe(album.createdAt + week);
+    const extended = await client<{ expiresAt: number; extendedAt: number }>(pages[0]!, 'extend', { albumId: album.id });
+    expect(extended.expiresAt).toBe(album.expiresAt + week);
+    expect(extended.extendedAt).toBeGreaterThanOrEqual(album.createdAt);
     const privateAlbum = await client<{ id: string }>(pages[3]!, 'create', { title: '다른 여행' });
     const invitation = await client<{ token: string }>(pages[0]!, 'invite', { albumId: album.id });
     await Promise.all([pages[1]!, pages[2]!].map(page => client(page, 'join', { token: invitation.token })));
@@ -213,6 +221,11 @@ test('shared-library UI creates, invites, shares and downloads an original after
   expect((await creation).postDataJSON()).toEqual({ title: '브라우저에서 만든 여행', nickname: '여행 주인' });
   await expect(page.getByRole('dialog', { name: '닉네임 설정', exact: true })).toHaveCount(0);
   await expect(page.getByLabel('공유보관함 선택', { exact: true })).toBeVisible();
+  const retention = page.getByRole('region', { name: '보관 기간' });
+  await expect(retention).toContainText('D-7');
+  await retention.getByRole('button', { name: '7일 무료 연장' }).click();
+  await expect(retention).toContainText('D-14');
+  await expect(retention).toContainText('연장 완료');
   const createdId = await page.getByLabel('공유보관함 선택', { exact: true }).inputValue();
   const created = await client<{ members: Array<{ name: string; nickname: string }> }>(page, 'get', { albumId: createdId });
   expect(created.members[0]).toMatchObject({ name: '여행 주인', nickname: '여행 주인' });
@@ -352,7 +365,7 @@ test('approval gates all photo operations, invitations cannot bypass it, and rev
   });
   const operations = [
     ['phogaem-albums', 'GET'], ['phogaem-album-create', 'POST'],
-    ['phogaem-album-get', 'GET'], ['phogaem-invite-create', 'POST'],
+    ['phogaem-album-get', 'GET'], ['phogaem-album-extend', 'POST'], ['phogaem-invite-create', 'POST'],
     ['phogaem-invite-join', 'POST'], ['phogaem-photo-upload', 'POST'],
     ['phogaem-photo-get', 'GET'], ['phogaem-download-state', 'POST'],
     ['phogaem-thumbnail-get', 'GET'], ['phogaem-processing-retry', 'POST'], ['phogaem-similar-get', 'GET'],
@@ -412,7 +425,7 @@ test('approval gates all photo operations, invitations cannot bypass it, and rev
     await setApproval(page, pending.userId);
     const approvedWithoutRelogin = await page.request.get(`${apiBase}/op/phogaem-albums/v1`, { headers: { authorization: `Bearer ${token}` } });
     expect(approvedWithoutRelogin.status()).toBe(200);
-    await page.getByRole('button', { name: '새로고침', exact: true }).click();
+    await page.getByRole('region', { name: '계정 승인 대기' }).getByRole('button', { name: '승인 상태 확인', exact: true }).click();
     await page.getByRole('region', { name: '여행 보관함 목록' }).getByRole('button', { name: '초대 참여', exact: true }).click();
     await expect(page.getByLabel('초대 코드', { exact: true })).toBeVisible();
     await page.getByLabel('초대 코드', { exact: true }).fill(invite.token);
@@ -438,12 +451,12 @@ test('approval gates all photo operations, invitations cannot bypass it, and rev
     ]);
     await expect(page.getByRole('region', { name: '계정 승인 대기', exact: true })).toBeVisible();
     await expect(page.locator('article.photo-card')).toHaveCount(0);
-    await expect(page.getByRole('region', { name: '계정 승인 대기' }).getByRole('button', { name: '새로고침' })).toBeEnabled();
+    await expect(page.getByRole('region', { name: '계정 승인 대기' }).getByRole('button', { name: '승인 상태 확인' })).toBeEnabled();
     expect(uploadCount).toBe(2);
     const revoked = await page.request.get(`${apiBase}/op/phogaem-albums/v1`, { headers: { authorization: `Bearer ${token}` } });
     expect(revoked.status()).toBe(403);
     expect(await revoked.json()).toEqual({ error: 'approval required' });
-    await page.getByRole('button', { name: '새로고침', exact: true }).click();
+    await page.getByRole('region', { name: '계정 승인 대기' }).getByRole('button', { name: '승인 상태 확인', exact: true }).click();
     await expect(page.getByRole('region', { name: '계정 승인 대기', exact: true })).toBeVisible();
     await expect(page.getByLabel('공유보관함 선택', { exact: true })).toHaveCount(0);
   } finally {
@@ -470,7 +483,7 @@ test('an invitation survives explicit login and pending approval before joining 
     await expect(guest.locator('p:visible, [title]')).toHaveCount(0);
     const identity = await client<{ userId: string }>(guest, 'identity');
     await setApproval(guest, identity.userId);
-    await guest.getByRole('button', { name: '새로고침', exact: true }).click();
+    await pending.getByRole('button', { name: '승인 상태 확인', exact: true }).click();
     await expect(guest.getByLabel('보관함 이름', { exact: true })).toHaveCount(0);
     await completeNickname(guest, '초대된 친구');
     const joined = await client<{ members: Array<{ id: string; name: string; nickname: string }> }>(guest, 'get', { albumId: album.id });

@@ -94,28 +94,6 @@ async function openPicker(page: Page) {
   await expect(preparing(page)).toBeVisible();
 }
 
-async function syntheticWebm(page: Page): Promise<Buffer> {
-  const bytes = await page.evaluate(async () => {
-    const canvas = document.createElement('canvas'); canvas.width = 8; canvas.height = 8;
-    const context = canvas.getContext('2d')!;
-    context.fillStyle = '#485e35'; context.fillRect(0, 0, 8, 8);
-    const stream = canvas.captureStream(10);
-    const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' });
-    const chunks: Blob[] = [];
-    const stopped = new Promise<Blob>(resolve => {
-      recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-      recorder.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }));
-    });
-    recorder.start();
-    // Record one synthetic canvas frame; this timer creates media, not a UI wait.
-    window.setTimeout(() => recorder.stop(), 150);
-    const blob = await stopped;
-    stream.getTracks().forEach(track => track.stop());
-    return [...new Uint8Array(await blob.arrayBuffer())];
-  });
-  return Buffer.from(bytes);
-}
-
 test.use({ viewport: { width: 390, height: 844 } });
 
 test('preparation is visible before the native picker opens and survives delayed photo delivery', async ({ page }) => {
@@ -233,7 +211,8 @@ test('identical video uploads stay separate and never load image previews or app
 
 test('video viewer uses native inline controls and downloading preserves every original byte', async ({ page }) => {
   const model = await openShared(page);
-  const bytes = await syntheticWebm(page);
+  // Five synthetic 8×8 canvas frames, VP8. A timed MediaRecorder can emit just a header under load.
+  const bytes = await readFile(new URL('./fixtures/tiny.webm', import.meta.url));
   expect(bytes.length).toBeGreaterThan(0);
   await input(page).setInputFiles({ name: 'clip.webm', mimeType: 'video/webm', buffer: bytes });
   await expect(page.locator('article.photo-card')).toHaveCount(1);

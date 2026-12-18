@@ -14,7 +14,7 @@ test('built app loads without identity requests and preserves original upload/vi
     } else await route.continue();
   });
   await page.goto('./');
-  await expect(page.getByRole('heading', { name: '보관함', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '여행 사진 보관함', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '기기 보관함', exact: true }).click();
   await expect(page.getByRole('main')).toHaveAttribute('aria-busy', 'false');
   // An injection-shaped filename must stay text in the production React bundle.
@@ -35,7 +35,7 @@ test('built app loads without identity requests and preserves original upload/vi
 
 test('built policy blocks injected scripts, external connections and base URL changes', async ({ page }) => {
   await page.goto('./');
-  await expect(page.getByRole('heading', { name: '보관함', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '여행 사진 보관함', exact: true })).toBeVisible();
   const result = await page.evaluate(async () => {
     const violations: string[] = [];
     document.addEventListener('securitypolicyviolation', event => violations.push(event.effectiveDirective));
@@ -65,21 +65,8 @@ test('built policy blocks injected scripts, external connections and base URL ch
 test('built CSP allows original blob video playback and byte-preserving downloads', async ({ page }) => {
   await page.goto('./');
   await page.getByRole('button', { name: '기기 보관함', exact: true }).click();
-  const bytes = await page.evaluate(async () => {
-    const canvas = document.createElement('canvas'); canvas.width = 8; canvas.height = 8;
-    const context = canvas.getContext('2d')!; context.fillStyle = '#485e35'; context.fillRect(0, 0, 8, 8);
-    const stream = canvas.captureStream(10);
-    const recorder = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp8' });
-    const chunks: Blob[] = [];
-    const stopped = new Promise<Blob>(resolve => {
-      recorder.ondataavailable = event => { if (event.data.size) chunks.push(event.data); };
-      recorder.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }));
-    });
-    recorder.start(); window.setTimeout(() => recorder.stop(), 150);
-    try { return Array.from(new Uint8Array(await (await stopped).arrayBuffer())); }
-    finally { stream.getTracks().forEach(track => track.stop()); }
-  });
-  const buffer = Buffer.from(bytes);
+  await expect(page.getByRole('button', { name: '올리기', exact: true }).first()).toBeEnabled();
+  const buffer = await readFile(new URL('./fixtures/tiny.webm', import.meta.url));
   await page.getByLabel('사진 파일 선택').setInputFiles({ name: 'synthetic.webm', mimeType: 'video/webm', buffer });
   await expect(page.locator('article.photo-card')).toHaveCount(1);
   await page.getByRole('button', { name: 'synthetic.webm 크게 보기', exact: true }).click();

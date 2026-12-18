@@ -293,6 +293,8 @@ test('mobile bulk queue remains bounded and its fixed controls show committed by
     const status = page.getByRole('status', { name: '사진 업로드 중', exact: true });
     await expect(status).toBeInViewport({ ratio: 1 });
     const pause = status.getByRole('button', { name: '업로드 일시정지', exact: true });
+    await expect(status).toContainText('400개 남음');
+    await expect(pause).toHaveText('일시정지');
     const box = await pause.boundingBox();
     expect(box!.width).toBeGreaterThanOrEqual(44); expect(box!.height).toBeGreaterThanOrEqual(44);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -301,6 +303,8 @@ test('mobile bulk queue remains bounded and its fixed controls show committed by
     const paused = page.getByRole('status', { name: '업로드 일시정지', exact: true });
     await expect(paused.getByLabel('완료 파일', { exact: true })).toHaveText('2/400');
     await expect(paused.getByLabel('완료 용량', { exact: true })).toContainText(`${pixel.length * 2} B /`);
+    await expect(paused).toContainText('398개 남음');
+    await expect(paused.getByRole('button', { name: '업로드 계속' })).toHaveText('계속');
     await queue.getByRole('button', { name: '다음 파일', exact: true }).click();
     await expect(queue.getByRole('navigation', { name: '대기열 페이지', exact: true })).toContainText('2/13');
     const remove = queue.locator('.queue-item').last().getByRole('button', { name: /대기열에서 제거/ });
@@ -388,6 +392,7 @@ test('reload recovery skips acknowledged bytes only and uploads a changed file w
     await expect(page.getByRole('heading', { name: album.title, exact: true })).toBeVisible();
     const recovery = page.getByRole('region', { name: '중단된 업로드', exact: true });
     await expect(recovery).toContainText('1/2');
+    await expect(recovery).toContainText('같은 파일을 다시 선택');
     model.upload = commit;
     const chooserPromise = page.waitForEvent('filechooser');
     await recovery.getByRole('button', { name: '다시 선택', exact: true }).click();
@@ -448,6 +453,7 @@ test('cross-tab logout during recovery hashing cannot restore photos or start up
     await page.getByRole('button', { name: '다시 선택', exact: true }).click();
     await (await chooserPromise).setFiles([file('existing-0.png')]);
     await page.waitForFunction(() => (window as unknown as { recoveryHashStarted: boolean }).recoveryHashStarted);
+    await expect(page.getByRole('status', { name: '사진 준비 중' })).toContainText('원본 확인 중');
     await sibling.evaluate(() => localStorage.setItem('phogaem:/phogaem/:signed-out', 'true'));
     await expect(page.getByRole('region', { name: '로그인', exact: true })).toBeVisible();
     await page.evaluate(() => (window as unknown as { releaseRecoveryHash: () => void }).releaseRecoveryHash());
@@ -462,4 +468,25 @@ test('cross-tab logout during recovery hashing cannot restore photos or start up
     await page.evaluate(() => (window as unknown as { releaseRecoveryHash: () => void }).releaseRecoveryHash());
     await sibling.close();
   }
+});
+
+
+test('mobile failure action opens the first rejected file on a later queue page', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  const model = await openShared(page, 30);
+  const files = Array.from({ length: 48 }, (_, index) => file(`mobile-${index}.png`));
+  await page.getByLabel('사진 파일 선택').setInputFiles([...files, { name: 'bad.txt', mimeType: 'text/plain', buffer: Buffer.from('bad') }]);
+  const status = page.getByRole('status', { name: '업로드 중단', exact: true });
+  await expect(status).toContainText('1개 확인 필요');
+  await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  const review = status.getByRole('button', { name: '파일 확인' });
+  await expect(review).toBeInViewport({ ratio: 1 });
+  await review.click();
+  const queue = page.getByRole('region', { name: '업로드 파일' });
+  await expect(queue.getByRole('navigation')).toContainText('2/2');
+  await expect(queue.getByText('bad.txt', { exact: true })).toBeInViewport();
+  await queue.getByRole('button', { name: /^제외/ }).click();
+  await expect(page.getByRole('status', { name: '업로드 일시정지' })).toContainText('48개 남음');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(model.uploads).toEqual([]);
 });

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { hashBlob } from '../apps/web/src/domain.ts';
-import { addRecoveryCompletion, clearUploadRecovery, createRecoveryMatcher, createUploadRecovery, loadUploadRecovery, saveUploadRecovery } from '../apps/web/src/uploadRecovery.ts';
+import { addRecoveryCompletion, clearUploadRecovery, createRecoveryMatcher, retainActiveCompletions, createUploadRecovery, loadUploadRecovery, saveUploadRecovery } from '../apps/web/src/uploadRecovery.ts';
 
 const scope = { userId: 'user-a', albumId: 'album-a' };
 const photo = (body = 'original', name = 'photo.jpg', type = 'image/jpeg') => new File([body], name, { type });
@@ -88,4 +88,14 @@ test('unavailable persistence is explicit and does not throw or mutate acknowled
   assert.throws(() => createUploadRecovery(20_001));
   const full = addRecoveryCompletion(createUploadRecovery(1), await fingerprint(photo()));
   assert.throws(() => addRecoveryCompletion(full, full.completed[0]!));
+});
+
+test('recovery keeps merged image counts, caps videos and drops missing originals', async () => {
+  const image = await fingerprint(photo());
+  const video = await fingerprint(photo('video', 'clip.mov', 'video/quicktime'));
+  const missing = await fingerprint(photo('missing'));
+  const manifest = [image, image, video, video, missing].reduce(addRecoveryCompletion, createUploadRecovery(5));
+  assert.deepEqual(retainActiveCompletions(manifest, [image, video]).completed,
+    [{ ...image, count: 2 }, { ...video, count: 1 }]);
+  assert.equal(manifest.completed.length, 3);
 });

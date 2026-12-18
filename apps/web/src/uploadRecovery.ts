@@ -1,4 +1,4 @@
-import { fileMediaType, hashBlob } from './domain.ts';
+import { fileMediaType, hashBlob, isVideo } from './domain.ts';
 
 export interface RecoveryScope { userId: string; albumId: string }
 export interface RecoveryFingerprint { hash: string; size: number; type: string }
@@ -79,6 +79,21 @@ export function saveUploadRecovery(scope: RecoveryScope, manifest: UploadRecover
 export function clearUploadRecovery(scope: RecoveryScope): boolean {
   try { localStorage.removeItem(storageKey(scope)); return true; }
   catch { return false; }
+}
+
+/** Images merge byte-identical imports. Each video still needs its own active row. */
+export function retainActiveCompletions(manifest: UploadRecovery, active: RecoveryFingerprint[]): UploadRecovery {
+  const counts = new Map<string, number>();
+  for (const photo of active) {
+    const key = fingerprintKey(photo);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const completed = manifest.completed.flatMap(entry => {
+    const count = counts.get(fingerprintKey(entry)) ?? 0;
+    if (!count) return [];
+    return [{ ...entry, count: isVideo(entry) ? Math.min(entry.count, count) : entry.count }];
+  });
+  return { ...manifest, completed };
 }
 
 /** One on-demand hash at a time in the caller; each acknowledged occurrence is consumed once. */

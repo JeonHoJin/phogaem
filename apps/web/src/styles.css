@@ -133,3 +133,134 @@
 .account-identity{display:grid;gap:8px;max-width:100%;padding:12px;border:1px solid var(--line);border-radius:12px}.account-identity code{overflow-wrap:anywhere;font-size:12px}.queue-actions{flex-wrap:wrap}.settings-member-list li>.icon-button{margin-left:auto;min-width:44px;min-height:44px}
 
 .upload-recovery{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px;padding:12px;border:1px solid var(--line);border-radius:12px}.upload-recovery .icon-button{min-width:44px;min-height:44px}
+
+/* Shared sign-in and invitation entry */
+.entry-surface {
+  display:grid;
+  grid-template-columns:minmax(0,460px) minmax(320px,360px);
+  gap:clamp(36px,7vw,112px);
+  min-height:calc(100svh - 110px);
+  padding:48px 0 84px;
+  color:var(--ink);
+}
+.entry-art {width:100%;height:auto}
+.entry-actions,.connect-actions {width:100%;min-width:0}
+.entry-actions h1 {font-size:clamp(32px,3.2vw,42px);letter-spacing:-.05em;line-height:1.2}
+.entry-summary {color:#56684d;font-size:15px;line-height:1.6;word-break:keep-all;margin-bottom:16px}
+.login-options {display:grid;gap:10px}
+.login-options .button,.approval-pending .button,.entry-actions>.button {
+  min-height:50px;justify-content:center;font-size:15px;border-radius:12px;gap:10px;
+}
+.login-options small,.connect-actions .login-options small {color:#576651;text-align:center;font-size:13px;line-height:1.6;word-break:keep-all}
+.login-options .google-auth {padding-block:4px}
+.local-entry.text-button {
+  display:flex;align-items:center;gap:10px;min-height:56px;margin-top:12px;
+  padding:18px 0 0;border-top:1px solid var(--line);font-size:15px;
+}
+.local-entry span {margin-left:auto;color:#5a6756;font-size:13px;font-weight:400}
+.connect-actions>strong,.shared-dialog .shared-form>strong {font-size:15px;line-height:1.6;word-break:keep-all}
+.connect-actions .approval-pending {margin:0 0 8px;gap:8px;padding:18px;font-size:13px}
+.approval-pending .button {width:100%;margin-top:8px}
+.failure-controls {max-width:100%;font-size:14px;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
+.failure-controls .icon-button {flex:none}
+.entry-actions .failure-controls,.connect-actions .failure-controls {margin:0;width:100%}
+.failure-controls [role=alert] {flex:1;min-width:0}
+@media(max-width:760px) {
+  .entry-surface {display:flex;gap:20px;min-height:auto;padding:clamp(20px,4vh,42px) 0}
+  .entry-art {width:min(57vw,240px);max-height:24svh}
+  .entry-actions {max-width:360px;text-align:center;gap:10px}
+  .entry-summary {font-size:14px;margin-bottom:10px}
+  .entry-actions .failure-controls {text-align:left}
+}
+@media(max-height:620px) and (max-width:760px) {
+  .entry-art {display:none}
+}
+.approval-pending .text-button {font-size:14px;min-height:44px}
+.login-options .google-auth {border-color:#a4b49b;font-weight:650}
+
+/* Keep progress and the next action visible while browsing a large album. */
+.batch-status {padding:12px 14px;gap:14px;bottom:calc(12px + env(safe-area-inset-bottom))}
+.batch-meters .batch-phase {font-size:13px;line-height:1.4;gap:4px}
+.batch-phase span {font-size:12px;font-variant-numeric:tabular-nums}
+.batch-phase .batch-invalid {color:#8b4925}
+.batch-meters progress {margin:6px 0}
+.batch-meters output {font-size:12px;line-height:1.4}
+.batch-action {display:grid;place-items:center;gap:3px;min-width:64px;min-height:52px;padding:5px 8px;border:0;border-radius:10px;background:var(--green);color:white;font-size:12px;font-weight:600}
+.batch-action svg {width:18px;height:18px}
+.upload-queue {scroll-margin-top:16px}
+.recovery-copy {display:grid;gap:6px;font-size:14px;line-height:1.5;flex:1 1 230px;word-break:keep-all}
+.recovery-copy span {font-size:13px;color:#506143}
+.upload-recovery .button {min-height:44px}
+.upload-recovery output {font-variant-numeric:tabular-nums}
+@media(max-width:600px) {
+  .batch-status {width:calc(100% - 24px);padding:10px 12px;gap:10px}
+  .batch-meters>div {gap:2px 6px}
+  .app-shell:has(.batch-status) .download-tray {bottom:calc(122px + env(safe-area-inset-bottom))}
+  .upload-recovery {gap:10px}
+  .recovery-copy {flex-basis:100%}
+  .upload-recovery output {margin-right:auto}
+}
+
+.export-dialog {max-height:92dvh;overflow:auto}
+.photo-share {
+  display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:16px;margin-top:16px;
+  background:#edf1e5;border:1px solid #d6dfc9;border-radius:14px;
+}
+.share-heading,.share-pages,.share-progress {display:flex;align-items:center;justify-content:space-between;gap:8px}
+.share-heading strong {font-size:16px;letter-spacing:-.03em}
+.share-heading span,.share-pages output,.share-progress span {font-size:13px;font-variant-numeric:tabular-nums;color:#435836}
+.photo-share [role=status],.save-help {font-size:13px;line-height:1.6;color:#475b3b;word-break:keep-all}
+.save-help {display:none}
+.photo-share .button,.export-dialog .batch-download {min-height:48px;font-size:14px;justify-content:center;padding:10px 12px}
+.share-progress progress {min-width:0;flex:1;accent-color:var(--green)}
+.share-progress button,.share-pages button {background:transparent;border:0;min-height:44px;font-weight:650;font-size:13px;color:var(--green);padding:4px}
+.export-dialog:has(.photo-share) .batch-download {background:transparent;border:1px solid #b8c4ac;color:var(--green);margin:14px 0 10px}
+.export-dialog .batch-download span {font-size:12px}
+.share-range {font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;color:#576651}
+.receipt-label,.mobile-save {display:none}
+@media(max-width:600px) {
+  .save-help {display:block;margin-top:16px}
+  .export-dialog {padding:16px;max-width:calc(100vw - 20px)}
+  .photo-share {padding:12px;gap:8px}
+  .export-dialog .download-item-info {min-width:80px;flex:1}
+  .export-dialog .download-item-info>strong {overflow-wrap:anywhere}
+  .export-dialog .download-item {gap:6px}
+  .export-dialog .download-capacity {margin-bottom:10px}
+  .export-dialog .dialog-header {margin-bottom:4px}
+  .export-dialog .receipt-actions .icon-button {min-width:44px}
+  .export-dialog .download-item:has(.receipt-actions button) {
+    display:grid;grid-template-columns:40px minmax(0,1fr) 44px 44px;
+    grid-template-areas:"preview meta meta remove" "preview receipt receipt download";
+    gap:2px 8px;padding:10px 0;
+  }
+  .export-dialog .download-thumb {grid-area:preview}
+  .export-dialog .download-item-info {grid-area:meta}
+  .export-dialog .download-item-info>strong {font-size:13px}
+  .export-dialog .download-item-info>small {font-size:12px}
+  .export-dialog .download-item:has(.receipt-actions button) .download-item-info {display:grid;grid-template-columns:1fr auto;align-items:center}
+  .export-dialog .download-item-info strong {grid-column:1/-1}
+  .export-dialog .download-item>.icon-button {grid-area:remove}
+  .export-dialog .download-item>.outlined {grid-area:download}
+  .export-dialog .receipt-actions {grid-area:receipt;justify-self:start;margin:0;gap:6px}
+  .export-dialog .receipt-actions button:first-child {width:auto;padding:0 8px;border-radius:8px;gap:4px}
+  .export-dialog .receipt-actions button[aria-pressed=false] {border:1px solid #b8c4ac}
+  .receipt-label {display:inline;font-size:12px}
+  .mobile-save {display:inline}
+}
+
+/* Only shared albums with a server-issued deadline participate in retention. */
+.retention-policy,.retention-bar {
+  background:var(--sage);border-radius:12px;padding:14px 16px;
+  color:#475b3b;font-size:14px;line-height:1.55;word-break:keep-all;
+}
+.retention-policy strong {display:block;color:var(--ink);margin-bottom:4px}
+.retention-bar,.album-expiry {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.retention-bar {justify-content:space-between;margin-bottom:20px;padding-block:10px}
+.album-expiry b {font-size:15px;font-variant-numeric:tabular-nums;color:var(--green)}
+.album-expiry time,.retention-used {font-size:13px;color:#46583c}
+.retention-bar .button {min-height:44px;padding:8px 14px;border-radius:10px;font-size:14px}
+@media(max-width:600px) {
+  .retention-bar {padding:10px 12px;gap:8px}
+  .retention-bar .album-expiry {flex-direction:column;align-items:flex-start;gap:2px}
+  .retention-bar .button {padding-inline:10px;font-size:13px}
+}

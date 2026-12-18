@@ -50,7 +50,7 @@ function splitExtension(name: string): [string, string] {
   return dot > 0 && name.length - dot <= 20 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
 }
 
-function archiveName(input: string, used: Set<string>): string {
+export function uniqueFileName(input: string, used: Set<string>): string {
   const basename = input.normalize('NFC').split(/[/\\]/).at(-1) ?? '';
   let safe = Array.from(basename, char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 ? '_' : char).join('')
     .replace(/[<>:"|?*\u202a-\u202e\u2066-\u2069]/g, '_')
@@ -102,7 +102,7 @@ export async function createPhotoArchive(entries: Array<{ name: string; blob: Bl
   let offset = 0;
   let directorySize = 0;
   for (const entry of entries) {
-    const name = encoder.encode(archiveName(entry.name, used));
+    const name = encoder.encode(uniqueFileName(entry.name, used));
     const crc = await checksum(entry.blob);
     const local = record(30 + name.length);
     local.view.setUint32(0, 0x04034b50, true);

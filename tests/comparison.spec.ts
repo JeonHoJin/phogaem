@@ -160,7 +160,7 @@ test('candidate error recovery and filters keep comparison groups aligned with v
   await page.getByRole('button', { name: '비교', exact: true }).click();
   const failure = page.getByRole('group', { name: '비교 후보 불러오기 실패', exact: true });
   await expect(failure).toBeVisible();
-  expect(await failure.innerText()).not.toMatch(/실패했|다시 시도해|불러오지|사진을/);
+  await expect(failure.getByRole('alert')).toHaveText('잠시 후 다시 연결해 주세요.');
   model.similarStatus = 200;
   await failure.getByRole('button', { name: '재시도', exact: true }).click();
   await expect(page.getByRole('button', { name: '비교 후보 1 열기', exact: true })).toBeVisible();
@@ -337,6 +337,11 @@ for (const status of [404, 403, 503]) test(`invitation failure ${status} preserv
     await expect(page.getByRole('img', { name: status === 404 ? '사용할 수 없는 초대' : '초대 참여 실패', exact: true })).toBeVisible();
     await expect(page.getByLabel('초대 링크', { exact: true })).toBeVisible();
     await expect(page.getByLabel('보관함 이름', { exact: true })).toHaveCount(0);
+    if (status === 404) {
+      await expect(page.getByLabel('초대 링크', { exact: true })).toHaveValue('');
+      await expect(page.getByRole('button', { name: '참여', exact: true })).toBeDisabled();
+      await page.getByLabel('초대 링크', { exact: true }).fill('r'.repeat(43));
+    }
     await page.getByRole('dialog', { name: '공유보관함 관리' }).getByRole('button', { name: status === 404 ? '참여' : '재시도', exact: true }).click();
     await expect.poll(() => calls).toBe(2);
   }
@@ -831,4 +836,110 @@ test('a failed later download part preserves earlier requests and retry retrieve
   expect(model.originals).toEqual([photoId(0), photoId(1), photoId(2)]);
   expect(model.mutations).toHaveLength(2);
   expect(model.photos.every(photo => photo.receivedBy.length === 0)).toBe(true);
+});
+
+async function mobileShare(page: Page, count = 2) {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'canShare', { configurable: true, value: ({ files }: ShareData) =>
+      files?.every(file => file instanceof File && file.type === 'image/png' && file.size > 0) && !Reflect.get(window, 'rejectFiles') });
+    Object.defineProperty(navigator, 'share', { configurable: true, value: async ({ files }: ShareData) => {
+      if (!navigator.userActivation.isActive) throw new Error('no user activation');
+      if (Reflect.get(window, 'abortShare')) throw new DOMException('cancel', 'AbortError');
+      Reflect.set(window, 'sharedBytes', await Promise.all(files!.map(async file => Array.from(new Uint8Array(await file.arrayBuffer())))));
+    } });
+  });
+  const model = await openShared(page, count);
+  await page.getByRole('checkbox', { name: '현재 사진 전체 선택' }).check();
+  await page.getByRole('button', { name: '선택 다운로드' }).click();
+  const dialog = page.getByRole('dialog', { name: '선택 사진 다운로드' });
+  const panel = dialog.getByRole('region', { name: '사진첩에 저장' });
+  const prepare = panel.getByRole('button', { name: '사진첩 저장용 원본 준비' });
+  const share = panel.getByRole('button', { name: '공유 메뉴 열기' });
+  return { model, dialog, panel, prepare, share };
+}
+
+test('mobile share hands off exact originals on a second tap, cancellation and receipt stay independent', async ({ page }) => {
+  const { model, dialog, panel, prepare, share } = await mobileShare(page);
+  expect(model.originals).toEqual([]);
+  await prepare.click();
+  await expect(share).toBeEnabled();
+  expect(model.mutations).toEqual([]);
+  expect(await page.evaluate(() => Reflect.get(window, 'sharedBytes'))).toBeUndefined();
+  await page.screenshot({ path: '.local/photo-share-ready.png' });
+  await page.evaluate(() => Reflect.set(window, 'abortShare', true));
+  await share.click();
+  await expect(panel).toContainText('공유를 마치지 않았어요');
+  expect(model.mutations).toEqual([]);
+  await page.evaluate(() => Reflect.set(window, 'abortShare', false));
+  await share.click();
+  await expect(panel.getByRole('button', { name: '받았음 확인 · 2개' })).toBeEnabled();
+  expect(model.originals).toEqual([photoId(0), photoId(1)]);
+  expect(await page.evaluate(() => Reflect.get(window, 'sharedBytes'))).toEqual(model.originals.map(id => Array.from(originalBytes(id))));
+  expect(model.mutations.map(value => value.body.state)).toEqual(['requested']);
+  await expect(dialog.getByRole('button', { name: '받았음 확인', exact: true }).first()).toHaveAttribute('aria-pressed', 'false');
+  expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await page.screenshot({ path: '.local/photo-share-sent.png' });
+  await panel.getByRole('button', { name: '받았음 확인 · 2개' }).click();
+  await expect(dialog.getByRole('button', { name: '받았음 확인', exact: true }).last()).toHaveAttribute('aria-pressed', 'true');
+  expect(model.mutations.map(value => value.body.state)).toEqual(['requested', 'received']);
+});
+
+test('native file refusal leaves ZIP available without requesting receipt', async ({ page }) => {
+  const { model, dialog, panel, prepare, share } = await mobileShare(page);
+  await page.evaluate(() => Reflect.set(window, 'rejectFiles', true));
+  await prepare.click();
+  await expect(panel).toContainText('공유할 수 없어요');
+  await expect(share).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /일괄 다운로드/ })).toBeEnabled();
+  expect(model.mutations).toEqual([]);
+  await panel.getByRole('button', { name: '한 개씩 공유하기' }).click();
+  await page.evaluate(() => Reflect.set(window, 'rejectFiles', false));
+  await prepare.click();
+  await expect(share).toBeEnabled();
+  await share.click();
+  await expect(panel).toContainText('공유 메뉴로 전달');
+  await expect.poll(() => model.mutations.map(change => change.body.photoIds)).toEqual([[photoId(0)]]);
+});
+
+test('mobile share fetches only the chosen group and discards prepared files on selection changes', async ({ page }) => {
+  const { model, dialog, panel, prepare, share } = await mobileShare(page, 11);
+  await panel.getByRole('button', { name: '다음 묶음' }).click();
+  await prepare.click();
+  await expect(share).toBeEnabled();
+  expect(model.originals).toEqual([photoId(10)]);
+  await dialog.getByRole('button', { name: 'photo-11.png 다운로드 선택 해제' }).click();
+  await expect(share).toHaveCount(0);
+  await expect(prepare).toBeEnabled();
+  expect(model.mutations).toEqual([]);
+});
+
+test('approval denial while preparing photo share clears all protected files', async ({ page }) => {
+  const { model, dialog, prepare } = await mobileShare(page);
+  model.similarStatus = 403;
+  await prepare.click();
+  await expect(page.getByRole('region', { name: '계정 승인 대기' })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  expect(model.originals).toEqual([]);
+  expect(model.mutations).toEqual([]);
+});
+
+test('closing or signing out discards prepared files without a transfer', async ({ page, context }) => {
+  const { model, dialog, prepare, share } = await mobileShare(page);
+  await prepare.click();
+  await expect(share).toBeEnabled();
+  await dialog.getByRole('button', { name: '다운로드 창 닫기' }).click();
+  await page.getByRole('button', { name: '선택 다운로드' }).click();
+  await expect(share).toHaveCount(0);
+  await prepare.click();
+  await expect(share).toBeEnabled();
+  const sibling = await context.newPage();
+  await sibling.route('**/*', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
+  await sibling.goto('./');
+  await sibling.evaluate(() => localStorage.setItem('phogaem:/phogaem/:signed-out', 'true'));
+  await expect(page.getByRole('region', { name: '로그인' })).toBeVisible();
+  await expect(dialog).toHaveCount(0);
+  expect(model.mutations).toEqual([]);
+  expect(await page.evaluate(() => Reflect.get(window, 'sharedBytes'))).toBeUndefined();
+  await sibling.close();
 });

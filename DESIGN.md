@@ -1,9 +1,9 @@
 # Design
 
 ## Source of truth
-Status: Active. Date: 2026-11-15. Surface: Phogaem shared travel library, photo collection/download and large-screen viewing.
+Status: Active. Date: 2026-12-17. Surface: Phogaem shared travel library, photo collection/download and large-screen viewing.
 
-This file defines the experience implemented in the current working version; publishing follows the verified Pages workflow. Evidence reviewed: README.md, docs/plan.md, docs/approval.md, apps/web/src/App.tsx, existing styles and browser scenarios; the user's explicit requirement is zero explanatory or guidance copy, including exceptional states. Legacy migration inputs included local-first entry, explanatory paragraphs and a combined shared-library manager. The current action surfaces are separated by purpose; synthetic before/after evidence is retained under .local/ui-toolbar/. Existing synthetic screenshot baselines are implementation references, not an approved target mockup.
+This file defines the experience implemented in the current working version; publishing follows the verified Pages workflow. Evidence reviewed: README.md, docs/plan.md, docs/approval.md, apps/web/src/App.tsx, existing styles and browser scenarios; entry and recovery now use brief Korean context where the next action would otherwise be unclear. Legacy migration inputs included local-first entry, explanatory paragraphs and a combined shared-library manager. The current action surfaces are separated by purpose; synthetic before/after evidence is retained under .local/ui-toolbar/. Existing synthetic screenshot baselines are implementation references, not an approved target mockup.
 
 The user journey is specified in [docs/user-flow.md](docs/user-flow.md). This file owns design rules; technical/security contracts remain in docs/architecture.md and docs/approval.md.
 
@@ -20,20 +20,21 @@ About four travel friends: a phone user contributing photos, a returning partici
 
 ## Information architecture
 
-Invitation links use a dedicated join surface, never the create-library form. An existing approved account joins and opens the invited album directly; a new browser still requires explicit sign-in/start and account approval, then continues to the same album automatically. Pending access retains the link. Expired/replaced/full/unavailable invitations offer icon-based states and retry or replacement-link input. Opening an invitation in an already-running app is handled; closing it cancels automatic participation. Successful entry resets previous photo filters.
+Invitation links use a dedicated join surface, never the create-library form. An existing approved account joins and opens the invited album directly; a new browser still requires explicit sign-in/start and account approval, then continues to the same album automatically. Pending access retains the link. Expired/replaced/full/unavailable invitations offer named states with icons and retry or replacement-link input. Opening an invitation in an already-running app is handled; closing it cancels automatic participation. Successful entry resets previous photo filters.
 - `/phogaem/` enters sign-in or the participant's library list. Existing identity may resume its session; first visit alone must not create an identity or open a passkey prompt.
 - An invitation opens its travel context and preserves that destination through sign-in and approval. Album access begins only after approval, membership checks and explicit participation.
 - Library list: trip cover/name, participant avatars, photo count and create action. New album names default to the browser-local date as `yymmdd 여행`; preserve edited drafts. New users see the create action without an introductory paragraph.
 - Album: trip name, participants, upload, filters and photo grid. Selection reveals a compact download tray. Viewing and selection are distinct interactions.
 - Comparison: an explicit `비교` action loads candidate groups for the current shared album. Groups intersect the active photo filters and need at least two visible members. A comparison modal presents at most four thumbnails at a time; originals load only on explicit expansion, with paging, shared selection, larger viewing and the existing download flow. No confidence percentages or explanatory copy.
 - Viewer: contain-fit photo, previous/next, slideshow, fullscreen and close. Controls can recede during viewing and remain keyboard/touch accessible.
+- Show the seven-day policy and automatic deletion before creating a shared album. Timed albums show days left and a local expiration date and time. Only the owner sees `7일 무료 연장` until used. Hide these controls and dates for legacy and device-only albums.
 - Album navigation uses a visible `보관함 목록` action and the native album selector. `친구 초대` and `보관함 설정` are bordered, labeled controls of at least 44px, separated from photo comparison/refresh/notifications in the photo tools row.
 - `새 보관함`, `초대 참여`, `친구 초대`, `보관함 설정` and `계정` each open one focused surface. Invite shows only its library context, link, sharing/copy actions and expiry. Settings shows current members and the caller’s nickname; account contains authentication and local-library actions. Reopening a still-valid locally available invite must not silently replace its token. Provide an explicit owner-only `링크 재발급` action for invalidated or deliberately replaced links.
 - Invitation/account actions are secondary controls. No shared-connection management step, storage-mode chooser or technical account explanation in the main journey.
 - Local library and synthetic samples remain explicitly separate secondary/development entry points; never present local uploads as shared. Moving existing local photos to a shared album requires a deliberate action.
 
 ## Design principles
-1. Zero visible explanatory/guidance copy, with no exception for errors, approval, offline states, unsupported previews or empty screens. If the flow requires an explanation, change the interaction.
+1. Allow a short purpose line at entry, local-storage scope, sign-in and approval context, actionable errors, and the next step for mobile transfers. Keep the photo workspace free of onboarding text.
 2. Allow essential identity/action data: trip and participant names, filenames, concise button/filter/field names, dates, counts, bytes and numeric progress. Do not disguise explanations as headings, button labels, tooltips, placeholders or short status badges.
 3. Express state through placement, stable visual state, progress, icon/shape and available actions. Never depend on color or animation alone. Visible labels name actions or entities, not sentences about what is happening.
 4. Images first. Clicking a photo opens it; a separate selection control/mode selects it. Multi-select exposes the next action beside its count.
@@ -59,9 +60,9 @@ Add candidate group cards and a comparison modal using existing Preview, Modal a
 Remove sentence-based empty-state headings, helper paragraphs, banners, success/error toasts, hover tooltips, dialog footnotes and preview explanations. Dialogs remain only where an actual choice/input is needed. Field labels and concise action names may remain; placeholder instructions do not. Shared tokens stay in styles.css; no parallel design system.
 
 ## Accessibility
-Target WCAG 2.2 AA. Keep nonvisual accessible names, state descriptions, error associations and live announcements for assistive technology; the zero-copy requirement concerns visible guidance. Do not remove semantics to hide text.
+Target WCAG 2.2 AA. Keep nonvisual accessible names, state descriptions, error associations and live announcements for assistive technology; visible errors use the same safe message as assistive technology. Do not remove semantics to hide text.
 
-Use native controls, visible focus, aria-pressed/selected states and meaningful image alternatives. Icon-only controls have accessible names but no explanatory browser `title` tooltip. Modals restore focus; Escape closes; arrows navigate photos; slideshow is pauseable and respects reduced motion. Touch targets are at least 44px. State is distinguishable without color, motion or hover. Treat any unresolved nonvisual recovery state as a design defect, not permission to add visible guidance.
+Use native controls, visible focus, aria-pressed/selected states and meaningful image alternatives. Icon-only controls have accessible names but no explanatory browser `title` tooltip. Modals restore focus; Escape closes; arrows navigate photos; slideshow is pauseable and respects reduced motion. Touch targets are at least 44px. State is distinguishable without color, motion or hover. Provide equivalent recovery for screen readers.
 
 ## Responsive behavior
 
@@ -69,7 +70,7 @@ The album grid supports a selection mode with horizontal sweep initiation, inclu
 390px mobile prioritizes photo picking/upload, a two-column grid, compact filter controls and a safe-area-aware selection tray. Tablet uses three columns; desktop uses four with a 1440px content maximum. Desktop supports drag/drop and keyboard selection/viewing. TV via a connected browser emphasizes a dark contain-fit viewer and minimal playback controls. No essential action depends on hover. Longer filenames/trip names must not cause overflow.
 
 ## Interaction states
-All rows obey zero visible guidance copy. Concise control names and concrete values are allowed.
+Use compact state labels, concrete values and a short recovery message when needed.
 
 | Situation | Visible response and recovery |
 | --- | --- |
@@ -80,7 +81,7 @@ All rows obey zero visible guidance copy. Concise control names and concrete val
 | Upload rejected / interrupted | Mark the affected item with a distinct failure icon and retry/remove/reselect actions; retain successful items and pending selection. File selection constrains supported formats. |
 | File/storage capacity limit | Preserve queued items, identify affected items, expose remove/reselect and capacity values where known. Do not offer an unchanged retry for a deterministic rejection. |
 | Slow/offline | Static connectivity state plus retry on affected region; preserve entered data. Do not silently start new uploads on reconnection. |
-| Approval pending | Lock/pending appearance, account code, recheck and account-switch actions. Keep invited trip context; no explanation or automatic admission. |
+| Approval pending | Lock/pending appearance, account code, recheck and account-switch actions. Keep invited trip context; no automatic admission. |
 | Approval revoked | Clear protected photo/viewer/selection state on denial; return to the locked surface. |
 | Invalid/expired invitation | Unavailable invitation state with exit and replace-link controls; do not join automatically or bypass approval. |
 | Failed album transition | Keep prior album and photos together; retry at the target selection. |
@@ -91,16 +92,16 @@ All rows obey zero visible guidance copy. Concise control names and concrete val
 Authentication may invoke browser/OS-owned passkey or file/download dialogs. Their text is outside the app's rendering control. Do not add application-owned explanatory copy around them; do not claim platform dialogs contain no text.
 
 ## Content voice
-Visible product language consists of identifiers, compact action/filter/field names and concrete values. Examples: `올리기`, `선택`, `다운로드`, `재시도`, `참여`, `내 사진 제외`, `받은 사진 제외`, `12/48`, `64 MB`. This is not an exception allowing short explanatory statuses such as “승인을 기다려 주세요”.
+Visible product language consists of identifiers, compact action/filter/field names and concrete values. Examples: `올리기`, `선택`, `다운로드`, `재시도`, `참여`, `내 사진 제외`, `받은 사진 제외`, `12/48`, `64 MB`. Use a specific status such as `관리자 승인 대기 중` with an adjacent action.
 
-No onboarding prose, help copy, slogans, status sentences, toast messages, error reasons or technical details appear in the product UI, even when an operation cannot continue. Help/tooltips must not become a hidden alternative guidance flow. Technical documentation and nonvisual accessibility descriptions can explain behavior. Name the actual state honestly: no UI may represent a requested download as saved, or a local-only photo as shared.
+Keep status copy short. Never echo raw exceptions, filenames or server diagnostics in error messages. Help/tooltips must not become a hidden alternative guidance flow. Technical documentation and nonvisual accessibility descriptions can explain behavior. Name the actual state honestly: no UI may represent a requested download as saved, or a local-only photo as shared.
 
 ## Implementation constraints
 React + TypeScript + Vite at `/phogaem/`; native IndexedDB/Web Crypto and approved mlhops operations. No new dependencies or actual R2 requests are required by this design. Keep CSP, transport/session protections and approval/membership checks. Never weaken authentication to shorten a journey.
 
 Shared originals are lazy, paced and released offscreen. Shared limit remains 16MiB/photo; secondary local mode 50MiB. Preserve HEIC originals even when preview fails. Selected originals download with one action: a single original stays a direct file, multiple originals use a dependency-free stored ZIP32 with UTF-8 safe filenames and CRC32. Archives are capped at 256MiB of originals; the download dialog shows size/capacity and lets users remove entries. Receipt confirmation remains separate.
 
-Acceptance for the UI migration: traverse normal, empty, loading, failed, offline, pending/revoked approval, expired invitation, unsupported preview and partial-upload/download flows without app-owned guidance copy; verify useful recovery and no false success. Check semantic accessibility and 390px/1920px layouts. Existing tests asserting explanatory text must migrate to state/action/result assertions while retaining security and byte-preservation coverage. No automatic approval, production test identities or real user-photo fixtures.
+Acceptance for the UI migration: traverse normal, empty, loading, failed, offline, pending/revoked approval, expired invitation, unsupported preview and partial-upload/download flows with concise entry and recovery messages; verify useful recovery and no false success. Check semantic accessibility and 390px/1920px layouts. Test state, action and result while retaining security and byte-preservation coverage. No automatic approval, production test identities or real user-photo fixtures.
 
 ## Open questions
 - [x] Product/implementation: each member sets an album-local nickname on entry, using a field and completion action without instructional onboarding.
@@ -145,3 +146,10 @@ Account settings show the actual account identifier, Google account switching an
 The owner can remove other members; members can leave. Confirm via target name plus the action, without explanatory copy. Owners cannot remove themselves. Successful removal immediately clears departed state even if the following metadata refresh fails. Existing invitation tokens are invalidated, while existing originals/contributions remain; a new invite can permit rejoining.
 
 Shared upload recovery persists only account/library-scoped completion fingerprints and occurrence counts, never original files or filenames. On reopening a library, an interrupted batch offers numeric progress and explicit re-selection. Reselected files are hashed sequentially and matched against acknowledged occurrences still present in the active library before skipping; identical video multiplicity is preserved. File selection is required again after reload. No claim of background upload or automatic photo-library access is made.
+
+
+## Mobile transfers
+
+The fixed upload panel shows the phase, remaining count and acknowledged bytes. During recovery the progress bar tracks file checks, then returns to completed transfers. Make pause, resume and review visible by name. Review opens the first affected queue page.
+
+The download dialog offers original files through the native share sheet when supported. Prepare just the selected group (up to 10 files and 50MiB). The user opens the sheet with a second tap so the call retains [transient activation](https://webkit.org/blog/13862/the-user-activation-api/). Test the actual files with [canShare](https://www.w3.org/TR/web-share/#canshare-method). Keep individual and ZIP downloads available. A successful handoff only records a request. Require an explicit receipt after the user checks the destination. Never retain prepared files across selection changes, dialog closure or logout.

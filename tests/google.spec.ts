@@ -100,6 +100,7 @@ test('cancelled login restores invitation without resuming the previous account'
   await expect(page.getByRole('dialog').getByRole('button', { name: 'Google로 로그인' })).toBeVisible();
   await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false');
   expect(calls).toEqual([]);
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('Google 로그인');
   expect(new URL(page.url()).hash).toBe('#invite=trip');
   expect(await page.evaluate(key => sessionStorage.getItem(key), pendingKey)).toBeNull();
 });
@@ -119,4 +120,58 @@ test('mobile entry names each login method and makes no account until an explici
   expect(bounds!.height).toBeGreaterThanOrEqual(44);
   expect(requests).toEqual([]);
   await page.screenshot({ path: '.local/login-methods-mobile.png' });
+});
+
+test('invitation survives approval, rejects an expired link and accepts a replacement', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  const album = { id: 'trip', title: '새 초대 여행', createdAt: 1 };
+  let approved = false;
+  const joined: string[] = [];
+  await page.route('**/auth/**', route => route.fulfill({ json: route.request().url().endsWith('/token')
+    ? { user_id: userId, access_token: 'synthetic-token', expires_in: 600 }
+    : { challenge: 'synthetic-challenge' } }));
+  await page.route('**/op/phogaem-*/v1*', route => {
+    const op = new URL(route.request().url()).pathname.split('/')[2];
+    if (op === 'phogaem-albums') return approved ? route.fulfill({ json: { userId, albums: [] } })
+      : route.fulfill({ status: 403, json: { error: 'approval required' } });
+    if (op === 'phogaem-invite-join') {
+      const token = route.request().postDataJSON().token;
+      joined.push(token);
+      return token === 'replacement' ? route.fulfill({ json: { album } })
+        : route.fulfill({ status: 410, json: { error: 'sensitive diagnostic' } });
+    }
+    if (op === 'phogaem-album-get') return route.fulfill({ json: { album, members: [{ id: userId, nickname: '나', name: '나', color: '#ccc' }], photos: [] } });
+    return route.fulfill({ json: { groups: [], pending: 0, failed: 0, analyzed: 0 } });
+  });
+  await page.goto('./#invite=expired');
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { name: '공유보관함 초대' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '기기 보관함' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: '기기 계정으로 계속' }).click();
+  await expect(dialog.getByText('관리자 승인 대기 중')).toBeVisible();
+  expect(joined).toEqual([]);
+  await expect(dialog.getByLabel('계정 코드')).toHaveText('00000000');
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.screenshot({ path: '.local/entry-pending.png' });
+  approved = true;
+  await dialog.getByRole('button', { name: '승인 상태 확인' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('만료');
+  await expect(dialog).not.toContainText('sensitive diagnostic');
+  await expect(dialog.getByRole('button', { name: '참여', exact: true })).toBeDisabled();
+  await dialog.getByLabel('초대 링크', { exact: true }).fill('https://example.com/#invite=replacement');
+  await dialog.getByRole('button', { name: '참여', exact: true }).click();
+  await expect(page.getByRole('heading', { name: album.title })).toBeVisible();
+  expect(joined).toEqual(['expired', 'replacement']);
+  expect(new URL(page.url()).hash).toBe('');
+});
+
+test('closing an invitation returns to the entry screen without creating an account', async ({ page }) => {
+  let requests = 0;
+  await page.route('**/auth/**', route => { requests++; return route.abort(); });
+  await page.goto('./#invite=synthetic');
+  await page.getByRole('button', { name: '공유보관함 관리 닫기' }).click();
+  await expect(page.getByRole('button', { name: '기기 보관함' })).toBeVisible();
+  expect(new URL(page.url()).hash).toBe('');
+  expect(requests).toBe(0);
+  await page.screenshot({ path: '.local/entry-desktop.png' });
 });
